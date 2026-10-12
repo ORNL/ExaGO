@@ -77,7 +77,6 @@ class AnthropicBackend(LLMBackend):
                 if temp is not None:             # temperature: null -> not sent
                     kwargs["temperature"] = temp
                 response = self._client.messages.create(**kwargs)
-
             with log_scope(logger, "LLM response parsing", backend=self.name(), model=self._config.model):
                 raw_text = ""
                 for block in response.content:
