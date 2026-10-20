@@ -1,1 +1,1 @@
-../../../../tests/data/ieee_118_bus_v10.m
+/home/superwhiskers/documents/ornl/ExaGO-ag/tests/data/ieee_118_bus_v10.m
