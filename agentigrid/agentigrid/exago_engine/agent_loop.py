@@ -4358,8 +4358,10 @@ class AgentLoopController:
         incident_branches: the branch circuits touching one bus.
         radial_branches: every branch whose outage alone cuts part of the
         network off, with what is cut off.
+        reference_check: reference buses in every island, and islands without
+        exactly one reference bus with a generator in service.
         """
-        _VALID = ("affected_elements", "incident_branches", "radial_branches")
+        _VALID = ("affected_elements", "incident_branches", "radial_branches", "reference_check")
         if query_type not in _VALID:
             self._error_feedback = (
                 f"Unknown query_type '{query_type}'. "
@@ -4422,6 +4424,12 @@ class AgentLoopController:
             outages = topology.radial_outages(net)
             result_text = topology.format_radial_outages_view(outages)
             query_desc = f"radial_branches ({len(outages)} found)"
+
+        elif query_type == "reference_check":
+            islands = topology.reference_check(net)
+            result_text = topology.format_reference_check_view(islands)
+            n_bad = sum(1 for i in islands if i.problem)
+            query_desc = f"reference_check ({len(islands)} islands, {n_bad} with a problem)"
 
         self._latest_results_text = result_text
         self._print(f"[Iter {iteration}] LLM action: analyze (topology) — {query_desc}")
