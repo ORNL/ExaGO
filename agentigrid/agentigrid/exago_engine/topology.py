@@ -308,12 +308,8 @@ class OutageIslands:
         return any(p.kind == "uncontrolled islanding" for p in self.detached)
 
 
-def islands_after_outage(net: MATNetwork) -> OutageIslands:
-    """Split ``net`` into islands using in-service branches only.
-
-    Pass the network with the outage already applied (status 0 on the
-    outaged branches or generators).
-    """
+def _island_groups(net: MATNetwork) -> list[list[int]]:
+    """Buses grouped by in-service branches, each group sorted, ordered by first bus."""
     parent: dict[int, int] = {b.bus_i: b.bus_i for b in net.buses}
 
     def find(x: int) -> int:
@@ -332,6 +328,17 @@ def islands_after_outage(net: MATNetwork) -> OutageIslands:
     groups: dict[int, list[int]] = {}
     for bus in sorted(parent):
         groups.setdefault(find(bus), []).append(bus)
+    return list(groups.values())
+
+
+def islands_after_outage(net: MATNetwork) -> OutageIslands:
+    """Split ``net`` into islands using in-service branches only.
+
+    Pass the network with the outage already applied (status 0 on the
+    outaged branches or generators).
+    """
+    groups = {bs[0]: bs for bs in _island_groups(net)}
+    parent = {b.bus_i for b in net.buses}
 
     load = {b.bus_i: b.Pd for b in net.buses}
     in_service = [g for g in net.generators if g.status > 0 and g.bus in parent]
@@ -532,3 +539,76 @@ def format_radial_outages_view(outages: list[RadialOutage], max_rows: int = 40) 
         " the reference bus.]"
     )
     return header + "\n".join(rows) + "\n" + note
+
+
+# ---------------------------------------------------------------------------
+# Reference buses per island
+# ---------------------------------------------------------------------------
+
+@dataclass
+class IslandReference:
+    """Reference buses of one island and which of them have a generator in service."""
+
+    buses: list[int]
+    load_mw: float
+    references: list[int]
+    with_generation: list[int]
+
+    @property
+    def problem(self) -> str | None:
+        if not self.references:
+            return "no reference bus"
+        if not self.with_generation:
+            return "reference bus without a generator in service"
+        if len(self.references) > 1:
+            return "more than one reference bus (each one fixes an angle)"
+        return None
+
+
+def reference_check(net: MATNetwork) -> list[IslandReference]:
+    """Reference buses (type 3) in every island of in-service branches.
+
+    Islands made only of isolated buses (type 4) are left out. Bus types are
+    read, never changed.
+    """
+    types = {b.bus_i: b.type for b in net.buses}
+    load = {b.bus_i: b.Pd for b in net.buses}
+    gen_buses = {g.bus for g in net.generators if g.status > 0}
+    out = []
+    for buses in _island_groups(net):
+        if all(types[b] == ISOLATED_BUS for b in buses):
+            continue
+        refs = [b for b in buses if types[b] == REF_BUS]
+        out.append(IslandReference(
+            buses=buses,
+            load_mw=sum(load[b] for b in buses),
+            references=refs,
+            with_generation=[b for b in refs if b in gen_buses],
+        ))
+    return out
+
+
+def format_reference_check_view(islands: list[IslandReference], max_rows: int = 20) -> str:
+    """Compact text view of the reference check for the LLM."""
+    header = "Topology: reference buses per island (in-service branches).\n"
+    problems = [i for i in islands if i.problem]
+    refs = sorted(b for i in islands for b in i.references)
+    lines = [f"Islands: {len(islands)}. Reference buses: {refs if refs else 'none'}."]
+    if not problems:
+        lines.append("[Every island has exactly one reference bus with a generator in service.]")
+        return header + "\n".join(lines) + "\n"
+
+    lines.append("island buses | load (MW) | reference buses | problem")
+    for i in sorted(problems, key=lambda i: -i.load_mw)[:max_rows]:
+        listed = ",".join(map(str, i.buses)) if len(i.buses) <= 10 else f"{len(i.buses)} buses from {i.buses[0]}"
+        lines.append(
+            f"{listed} | {i.load_mw:.1f} | {i.references or 'none'} | {i.problem}"
+        )
+    more = len(problems) - max_rows
+    if more > 0:
+        lines.append(f"... {more} more not shown")
+    lines.append(
+        "[Bus types are not changed in the base model. A new reference is set only in a\n"
+        " working copy, at the in-service generator with the largest Pmax in that island.]"
+    )
+    return header + "\n".join(lines) + "\n"
