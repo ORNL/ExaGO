@@ -22,6 +22,7 @@ logger = logging.getLogger("agentigrid.exago_parsers.opflow")
 _ITERATIONS_RE = re.compile(r"Number of Iterations\.*:\s*(\d+)")
 _SOLVE_TIME_RE = re.compile(r"Total seconds in IPOPT\s*=\s*([\d.]+)")
 _EXIT_RE = re.compile(r"EXIT:\s*(.+)")
+_SOLVER_ERROR_MARKERS = ("PETSC ERROR", "terminate called")
 _MODEL_RE = re.compile(r"^Model\s+(\S+)", re.MULTILINE)
 _SOLVER_RE = re.compile(r"^Solver\s+(\S+)", re.MULTILINE)
 _OBJECTIVE_TYPE_RE = re.compile(r"^Objective\s+(\S+)", re.MULTILINE)
@@ -148,6 +149,9 @@ def parse_opflow_output(
 
     m = _EXIT_RE.search(stdout)
     ipopt_exit_status = m.group(1).strip() if m else ""
+    exits = _EXIT_RE.findall(stdout)
+    last_exit_status = exits[-1].strip() if exits else ""
+    solver_error = next((s for s in _SOLVER_ERROR_MARKERS if s in stdout), "")
     converged = "Optimal Solution Found" in ipopt_exit_status or "Solved To Acceptable Level" in ipopt_exit_status
 
     # --- Section 2: OPFLOW summary ---
@@ -325,6 +329,8 @@ def parse_opflow_output(
         power_balance_mismatch_pct=power_balance_mismatch_pct,
         ipopt_exit_status=ipopt_exit_status,
         feasibility_detail=feasibility_detail,
+        last_exit_status=last_exit_status,
+        solver_error=solver_error,
     )
 
 

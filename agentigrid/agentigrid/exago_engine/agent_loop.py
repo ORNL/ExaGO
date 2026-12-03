@@ -56,6 +56,7 @@ from agentigrid.exago_parsers.opflow_results import OPFLOWResult
 from agentigrid.exago_engine import affected_group
 from agentigrid.exago_engine import base_comparison
 from agentigrid.exago_engine import marginal_cost
+from agentigrid.exago_engine import solver_verdict
 from agentigrid.exago_engine import topology
 from agentigrid.exago_engine import contingency
 from agentigrid.exago_engine import relief as relief_search
@@ -4336,6 +4337,8 @@ class AgentLoopController:
             return self._handle_affected_group(iteration, data)
         if query_type == "marginal_cost":
             return self._handle_marginal_cost(iteration, data)
+        if query_type == "solver_verdict":
+            return self._handle_solver_verdict(iteration, data)
         if query_type:
             return self._handle_topology_analyze(iteration, data, query_type)
 
@@ -4354,6 +4357,40 @@ class AgentLoopController:
             result_summary=result_text[:200],
         )
 
+        return "analyze", True
+
+    def _handle_solver_verdict(
+        self, iteration: int, data: dict
+    ) -> tuple[str, bool]:
+        """Verdict on the latest run (or ``"iteration"``) from its last exit message."""
+        raw_iter = data.get("iteration")
+        if raw_iter is None:
+            run, label = self._latest_opflow, "latest run"
+        else:
+            try:
+                it = int(raw_iter)
+            except (TypeError, ValueError):
+                self._error_feedback = f"'iteration' must be an integer, got {raw_iter!r}."
+                return "error", True
+            run, label = self._opflow_results_cache.get(it), f"iteration {it}"
+        if run is None:
+            self._error_feedback = f"No simulation results available for the {label}."
+            return "error", True
+
+        net = self._current_network or self._base_network
+        priced = net is None or any(any(c != 0 for c in gc.coeffs) for gc in net.gencost)
+        v = solver_verdict.solver_verdict(run, priced=priced)
+        result_text = solver_verdict.format_solver_verdict_view(v, label)
+        query_desc = f"solver_verdict {label}: {v.verdict}"
+
+        self._latest_results_text = result_text
+        self._print(f"[Iter {iteration}] LLM action: analyze — {query_desc}")
+        logger.info("Solver verdict result:\n%s", result_text)
+        self._journal.add_analysis(
+            iteration=iteration,
+            query=query_desc,
+            result_summary=result_text[:200],
+        )
         return "analyze", True
 
     def _handle_marginal_cost(
