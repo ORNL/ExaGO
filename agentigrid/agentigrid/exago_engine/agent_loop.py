@@ -4846,7 +4846,8 @@ class AgentLoopController:
                 gencost_list = net_for_info.gencost
                 ref_bus_ids = {b.bus_i for b in net_for_info.buses if b.type == 3}
             show_cost = "cost" in q or "coeff" in q or "detail" in q or "dispatch" in q
-            for i, g in enumerate(sorted(opf.generators, key=lambda g: -g.Pg)):
+            # gencost rows follow the case order, so keep each generator's index
+            for i, g in sorted(enumerate(opf.generators), key=lambda ig: -ig[1].Pg):
                 status = "ON" if g.status == 1 else "OFF"
                 bus_type = " [SLACK]" if g.bus in ref_bus_ids else ""
                 cost_str = ""

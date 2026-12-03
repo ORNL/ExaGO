@@ -69,3 +69,21 @@ def _result(pg: list[float]) -> OPFLOWResult:
 def test_generation_cost_any_ncost(coeffs, expected):
     cost = _result([100.0]).compute_generation_cost([GenCost(2, 0, 0, len(coeffs), coeffs)])
     assert cost == pytest.approx(expected)
+
+
+def test_generator_listing_shows_each_units_own_cost():
+    from unittest.mock import MagicMock
+
+    from agentigrid.exago_engine.agent_loop import AgentLoopController
+
+    net = _net([[0.0, 11.0, 0.0], [0.0, 22.0, 0.0]])
+    ctrl = AgentLoopController.__new__(AgentLoopController)
+    ctrl._config = MagicMock()
+    ctrl._config.search.application = "opflow"
+    ctrl._base_network = net
+    ctrl._current_network = net
+    ctrl._latest_opflow = _result([10.0, 90.0])   # listed by Pg: bus 2 first
+    text = ctrl._run_analysis_query("generator cost")
+    line = {int(l.split()[1].rstrip(":")): l for l in text.splitlines() if l.strip().startswith("Bus")}
+    assert "cost_coeffs=[0.0, 11.0, 0.0]" in line[1]
+    assert "cost_coeffs=[0.0, 22.0, 0.0]" in line[2]
