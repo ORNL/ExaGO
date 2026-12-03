@@ -286,6 +286,17 @@ class AffectedElements:
     gens: list[dict]
     loads: list[dict]
     shunts: list[dict]
+    nearest_buses: int | None = None
+
+    def scope_text(self) -> str:
+        """How the scope was chosen, for the screen header."""
+        if self.nearest_buses is None:
+            return f"within substation depth {self.depth}"
+        n = sum(1 for b in self.buses if b["tier"] > 0)
+        return (
+            f"of the {self.nearest_buses} nearest buses by hop count "
+            f"({n} with ties, up to {self.depth} hop(s))"
+        )
 
     @property
     def substations(self) -> list[tuple[int, int]]:
@@ -304,13 +315,16 @@ class AffectedElements:
         return out
 
     def to_dict(self) -> dict:
-        return {
+        out = {
             "buses": self.buses,
             "branches": self.branches,
             "gens": self.gens,
             "loads": self.loads,
             "shunts": self.shunts,
         }
+        if self.nearest_buses is not None:
+            out["nearest_buses"] = self.nearest_buses
+        return out
 
 
 def find_affected_elements(
@@ -373,6 +387,66 @@ def find_affected_elements(
     return AffectedElements(
         changed=changed, depth=depth,
         buses=buses, branches=branches, gens=gens, loads=loads, shunts=shunts,
+    )
+
+
+def find_nearest_elements(
+    net: MATNetwork,
+    changed: ChangedElement,
+    k: int,
+) -> AffectedElements:
+    """Neighbor search by hop count: the outages that belong to the ``k`` nearest buses.
+
+    Every line and transformer is one hop; buses tied at the last distance are all
+    kept. Outages are every in-service branch touching a neighbor bus and the
+    generators, loads and shunts at the neighbor buses. The changed element and
+    the elements at its own bus(es) are left out. ``tier`` is the hop count.
+    """
+    hops = topology.nearest_buses(net, changed.start_buses, k)
+    sub_of = topology.substation_map(net)
+    start = set(changed.start_buses)
+
+    buses = [{"bus": b, "substation": sub_of[b], "tier": 0} for b in sorted(start)]
+    buses += [{"bus": b, "substation": sub_of[b], "tier": d} for b, d in hops.items()]
+
+    def tier(bus: int) -> int:
+        return hops.get(bus, 0)
+
+    branches = []
+    for br in net.branches:
+        if br.status == 0 or br.fbus == br.tbus:
+            continue
+        if br.fbus not in hops and br.tbus not in hops:
+            continue
+        ends = [tier(b) for b in (br.fbus, br.tbus) if b in hops or b in start]
+        entry = {
+            "fbus": br.fbus, "tbus": br.tbus, "ckt": _branch_ckt(net, br),
+            "tier": min(ends) if ends else 0,
+        }
+        if not changed.matches_branch(entry):
+            branches.append(entry)
+
+    gens = []
+    per_bus_index: dict[int, int] = {}
+    for g in net.generators:
+        gen_id = per_bus_index.get(g.bus, 0)
+        per_bus_index[g.bus] = gen_id + 1
+        if g.bus in hops and g.status == 1:
+            gens.append({"bus": g.bus, "gen_id": gen_id, "tier": hops[g.bus]})
+
+    loads, shunts = [], []
+    for b in sorted(net.buses, key=lambda b: b.bus_i):
+        if b.bus_i not in hops:
+            continue
+        if b.Pd != 0 or b.Qd != 0:
+            loads.append({"bus": b.bus_i, "tier": hops[b.bus_i]})
+        if b.Gs != 0 or b.Bs != 0:
+            shunts.append({"bus": b.bus_i, "tier": hops[b.bus_i]})
+
+    return AffectedElements(
+        changed=changed, depth=max(hops.values(), default=0),
+        buses=buses, branches=branches, gens=gens, loads=loads, shunts=shunts,
+        nearest_buses=k,
     )
 
 

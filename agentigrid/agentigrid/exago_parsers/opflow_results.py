@@ -96,12 +96,18 @@ class OPFLOWResult:
     ipopt_exit_status: str = ""
     feasibility_detail: str = ""
 
+    # Last EXIT message (a log can hold more than one solve, e.g. a DCOPF start
+    # and then the ACOPF) and the first error marker found in the output.
+    # Used only by the solver verdict; the fields above are unchanged.
+    last_exit_status: str = ""
+    solver_error: str = ""
+
     def compute_generation_cost(self, gencost: list) -> float:
         """Compute total generation cost from dispatch and cost curves.
 
-        Uses the MATPOWER polynomial cost model (model=2):
-          cost = c2*Pg^2 + c1*Pg + c0
-        where coefficients are ordered as [c2, c1, c0] (highest degree first).
+        Uses the MATPOWER polynomial cost model (model=2) with any number of
+        coefficients, highest degree first: [c2, c1, c0] gives
+        c2*Pg^2 + c1*Pg + c0, and [c3, c2, c1, c0] adds c3*Pg^3.
 
         Args:
             gencost: List of GenCost objects aligned with generators by index.
@@ -117,10 +123,11 @@ class OPFLOWResult:
             if gen.status != 1 or i >= len(gencost):
                 continue
             cost_entry = gencost[i]
-            if cost_entry.model != 2 or len(cost_entry.coeffs) < 3:
+            if cost_entry.model != 2 or not cost_entry.coeffs:
                 continue
-            c2, c1, c0 = cost_entry.coeffs[0], cost_entry.coeffs[1], cost_entry.coeffs[2]
-            pg = gen.Pg
-            total_cost += c2 * pg ** 2 + c1 * pg + c0
+            cost = 0.0
+            for c in cost_entry.coeffs:  # Horner's rule, highest degree first
+                cost = cost * gen.Pg + c
+            total_cost += cost
 
         return total_cost

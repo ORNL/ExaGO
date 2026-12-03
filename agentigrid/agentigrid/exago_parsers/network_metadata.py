@@ -15,8 +15,8 @@ from agentigrid.exago_parsers.matpower_model import MATNetwork
 
 
 _UNIFORM_COST_WARNING_TEMPLATE = (
-    "WARNING: All {n} online generators share identical quadratic cost "
-    "coefficients (c2={c2}, c1={c1}, c0={c0}). Under PFLOW with default "
+    "WARNING: All {n} online generators share identical {kind} cost "
+    "coefficients ({coeffs}). Under PFLOW with default "
     "dispatch, total generation cost is essentially fixed by the load "
     "level — redispatch among these generators cannot reduce cost. If the "
     "goal is cost minimization, consider reporting this finding rather "
@@ -25,14 +25,20 @@ _UNIFORM_COST_WARNING_TEMPLATE = (
 
 
 def _gencost_tuple(coeffs: list[float]) -> tuple[float, ...]:
-    """Return the (c2, c1, c0) tuple for a polynomial cost entry.
+    """Return all coefficients of a polynomial cost entry, highest power first.
 
-    Pads to 3 values with zeros if the coefficients list is shorter.
+    MATPOWER lists ncost coefficients from the highest power down to c0, so a
+    shorter list is padded with leading zeros to at least (c2, c1, c0); a
+    cubic (ncost = 4) keeps its c3 term.
     """
-    if not coeffs:
-        return (0.0, 0.0, 0.0)
-    padded = list(coeffs) + [0.0] * (3 - len(coeffs))
-    return tuple(padded[:3])
+    values = [float(c) for c in coeffs]
+    return tuple([0.0] * (3 - len(values)) + values)
+
+
+def _format_coeffs(coeffs: tuple[float, ...]) -> str:
+    """'c2=..., c1=..., c0=...' (with c3 and higher when present)."""
+    n = len(coeffs)
+    return ", ".join(f"c{n - 1 - i}={c}" for i, c in enumerate(coeffs))
 
 
 def _format_bus_list(buses: list[int], max_inline: int = 12) -> str:
@@ -134,10 +140,11 @@ def network_metadata(net: MATNetwork) -> str:
     if n_priced == 0:
         lines.append("Generator cost curves: (no priced generators)")
     elif n_unique == 1:
-        c2, c1, c0 = next(iter(unique_tuples))
+        coeffs = next(iter(unique_tuples))
+        kind = {3: "quadratic", 4: "cubic"}.get(len(coeffs), "polynomial")
         lines.append(
             _UNIFORM_COST_WARNING_TEMPLATE.format(
-                n=n_priced, c2=c2, c1=c1, c0=c0,
+                n=n_priced, kind=kind, coeffs=_format_coeffs(coeffs),
             )
         )
     elif n_unique <= 4:
@@ -146,9 +153,8 @@ def network_metadata(net: MATNetwork) -> str:
             f"{n_priced} priced online generators:"
         )
         for coeffs, buses in unique_tuples.items():
-            c2, c1, c0 = coeffs
             lines.append(
-                f"  c2={c2}, c1={c1}, c0={c0}: "
+                f"  {_format_coeffs(coeffs)}: "
                 f"buses {_format_bus_list(buses)}"
             )
     else:
@@ -158,14 +164,15 @@ def network_metadata(net: MATNetwork) -> str:
             "full listing."
         )
         # Summarise marginal-cost diversity since c0 is just a constant.
-        marginal: dict[tuple[float, float], int] = {}
-        for _, (c2, c1, _c0) in online_with_cost:
-            marginal[(c2, c1)] = marginal.get((c2, c1), 0) + 1
+        marginal: dict[tuple[float, ...], int] = {}
+        for _, coeffs in online_with_cost:
+            marginal[coeffs[:-1]] = marginal.get(coeffs[:-1], 0) + 1
         if len(marginal) <= 4:
-            lines.append("  Distinct marginal-cost (c2, c1) curves:")
-            for (c2, c1), count in sorted(marginal.items()):
+            lines.append("  Distinct marginal-cost curves (c0 left out):")
+            for slope, count in sorted(marginal.items()):
                 lines.append(
-                    f"    c2={c2}, c1={c1}: {count} generator(s)"
+                    f"    {_format_coeffs(slope + (0.0,)).rsplit(', ', 1)[0]}: "
+                    f"{count} generator(s)"
                 )
 
     return "\n".join(lines)

@@ -10,7 +10,7 @@ All bus identifiers are external bus numbers (Bus.bus_i == Branch.fbus/tbus).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -179,6 +179,51 @@ def incident_branches(
     return result
 
 
+def nearest_buses(
+    net: MATNetwork,
+    start_buses: list[int] | tuple[int, ...],
+    k: int,
+    include_out_of_service: bool = False,
+) -> dict[int, int]:
+    """The ``k`` buses nearest to ``start_buses`` by hop count.
+
+    Every line and every transformer is one hop; parallel circuits count once.
+    The start buses are not included. If several buses tie at the distance of
+    the k-th bus, all of them are kept, so more than ``k`` buses can be
+    returned. Returns ``{bus: hops}`` ordered by distance, then bus number.
+
+    Raises ValueError for an unknown bus, an empty start list, or k < 1.
+    """
+    if not start_buses:
+        raise ValueError("start_buses must contain at least one bus.")
+    if k < 1:
+        raise ValueError(f"k must be >= 1, got {k}.")
+    bus_set = _build_bus_set(net)
+    for b in start_buses:
+        if b not in bus_set:
+            raise ValueError(f"Bus {b} is not in the network.")
+
+    adj: dict[int, set[int]] = {b: set() for b in bus_set}
+    for br in net.branches:
+        if not include_out_of_service and br.status == 0:
+            continue
+        if br.fbus == br.tbus or br.fbus not in adj or br.tbus not in adj:
+            continue
+        adj[br.fbus].add(br.tbus)
+        adj[br.tbus].add(br.fbus)
+
+    dist = {b: 0 for b in start_buses}
+    frontier = sorted(set(start_buses))
+    ranked: list[tuple[int, int]] = []
+    while frontier and len(ranked) < k:
+        nxt = sorted({nb for b in frontier for nb in adj[b]} - set(dist))
+        for b in nxt:
+            dist[b] = dist[frontier[0]] + 1
+            ranked.append((dist[b], b))
+        frontier = nxt
+    return {b: d for d, b in ranked}
+
+
 # ---------------------------------------------------------------------------
 # Pure view formatters (token-bounded, LLM-facing)
 # ---------------------------------------------------------------------------
@@ -204,3 +249,366 @@ def format_incident_branches_view(bus: int, branches: list[Branch]) -> str:
         f" independent branch-outage contingency.]"
     )
     return header + "\n".join(rows) + "\n" + note
+
+
+# ---------------------------------------------------------------------------
+# Islands after an outage
+# ---------------------------------------------------------------------------
+
+REF_BUS = 3
+ISOLATED_BUS = 4
+
+
+def _detached_kind(load_mw: float, has_generation: bool) -> str:
+    if has_generation and load_mw > 0:
+        return "uncontrolled islanding"
+    if load_mw > 0:
+        return "load lost"
+    if has_generation:
+        return "generation lost"
+    return "no load or generation"
+
+
+@dataclass
+class DetachedPart:
+    """A part of the network cut off from the main island."""
+
+    buses: list[int]
+    load_mw: float
+    has_generation: bool
+
+    @property
+    def kind(self) -> str:
+        return _detached_kind(self.load_mw, self.has_generation)
+
+    def describe(self, max_buses: int = 10) -> str:
+        shown = ", ".join(str(b) for b in self.buses[:max_buses])
+        more = f", ... ({len(self.buses)} buses)" if len(self.buses) > max_buses else ""
+        return f"{self.kind}: buses [{shown}{more}], {self.load_mw:.1f} MW"
+
+
+@dataclass
+class OutageIslands:
+    """Islands of a network after an outage.
+
+    ``main`` is the island with the most load (then the most buses). Every
+    other island is in ``detached``. ``new_reference`` is set when the main
+    island has no reference bus with a generator in service: it is the bus of
+    the largest generator in service in the main island (by Pmax, then the
+    lowest bus number).
+    """
+
+    main: list[int]
+    detached: list[DetachedPart]
+    new_reference: int | None = None
+
+    @property
+    def islanding(self) -> bool:
+        """True if a detached part has both generation and load."""
+        return any(p.kind == "uncontrolled islanding" for p in self.detached)
+
+
+def _island_groups(net: MATNetwork) -> list[list[int]]:
+    """Buses grouped by in-service branches, each group sorted, ordered by first bus."""
+    parent: dict[int, int] = {b.bus_i: b.bus_i for b in net.buses}
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for br in net.branches:
+        if br.status == 0 or br.fbus not in parent or br.tbus not in parent:
+            continue
+        ra, rb = find(br.fbus), find(br.tbus)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+
+    groups: dict[int, list[int]] = {}
+    for bus in sorted(parent):
+        groups.setdefault(find(bus), []).append(bus)
+    return list(groups.values())
+
+
+def islands_after_outage(net: MATNetwork) -> OutageIslands:
+    """Split ``net`` into islands using in-service branches only.
+
+    Pass the network with the outage already applied (status 0 on the
+    outaged branches or generators).
+    """
+    groups = {bs[0]: bs for bs in _island_groups(net)}
+    parent = {b.bus_i for b in net.buses}
+
+    load = {b.bus_i: b.Pd for b in net.buses}
+    in_service = [g for g in net.generators if g.status > 0 and g.bus in parent]
+    gen_buses = {g.bus for g in in_service}
+
+    def island_load(buses: list[int]) -> float:
+        return sum(load[b] for b in buses)
+
+    main = max(groups.values(), key=lambda bs: (island_load(bs), len(bs)))
+    main_set = set(main)
+    detached = [
+        DetachedPart(
+            buses=bs,
+            load_mw=island_load(bs),
+            has_generation=any(b in gen_buses for b in bs),
+        )
+        for bs in groups.values()
+        if bs is not main
+    ]
+
+    ref_buses = {b.bus_i for b in net.buses if b.type == REF_BUS}
+    new_reference = None
+    if not (ref_buses & main_set & gen_buses):
+        units = [g for g in in_service if g.bus in main_set]
+        if units:
+            new_reference = min(units, key=lambda g: (-g.Pmax, g.bus)).bus
+
+    return OutageIslands(main=main, detached=detached, new_reference=new_reference)
+
+
+def take_out_detached(net: MATNetwork, islands: OutageIslands) -> MATNetwork:
+    """Copy of ``net`` in which only the main island is solved.
+
+    Buses of the detached islands become isolated with no load, their
+    generators go out of service, and ``islands.new_reference`` (if set)
+    becomes the reference bus. ``net`` is not changed.
+    """
+    out = {b for part in islands.detached for b in part.buses}
+    buses = []
+    for bus in net.buses:
+        if bus.bus_i in out:
+            bus = replace(bus, type=ISOLATED_BUS, Pd=0.0, Qd=0.0)
+        elif bus.bus_i == islands.new_reference:
+            bus = replace(bus, type=REF_BUS)
+        buses.append(bus)
+    generators = [replace(g, status=0) if g.bus in out else g for g in net.generators]
+    return replace(net, buses=buses, generators=generators)
+
+
+# ---------------------------------------------------------------------------
+# Radial branches
+# ---------------------------------------------------------------------------
+
+@dataclass
+class RadialOutage:
+    """A branch whose outage alone cuts a part off the network.
+
+    The cut-off part is the side with less load (then fewer buses), the
+    same rule ``islands_after_outage`` uses. ``buses`` lists it only when
+    it is small.
+    """
+
+    fbus: int
+    tbus: int
+    n_buses: int
+    load_mw: float
+    n_generators: int
+    buses: list[int]
+
+    @property
+    def kind(self) -> str:
+        return _detached_kind(self.load_mw, self.n_generators > 0)
+
+
+def radial_outages(net: MATNetwork, max_listed: int = 10) -> list[RadialOutage]:
+    """Every in-service branch whose outage splits its island in two.
+
+    These are the bridges of the bus graph, found in one depth-first pass,
+    so the cost grows linearly with network size. A branch with a parallel
+    circuit is never radial.
+    """
+    load = {b.bus_i: b.Pd for b in net.buses}
+    n_gen: dict[int, int] = {}
+    for g in net.generators:
+        if g.status > 0 and g.bus in load:
+            n_gen[g.bus] = n_gen.get(g.bus, 0) + 1
+
+    adj: dict[int, list[tuple[int, int]]] = {b: [] for b in load}
+    edges = []
+    for br in net.branches:
+        if br.status == 0 or br.fbus == br.tbus:
+            continue
+        if br.fbus not in adj or br.tbus not in adj:
+            continue
+        eid = len(edges)
+        edges.append(br)
+        adj[br.fbus].append((br.tbus, eid))
+        adj[br.tbus].append((br.fbus, eid))
+
+    tin: dict[int, int] = {}
+    low: dict[int, int] = {}
+    order: list[int] = []
+    out: list[RadialOutage] = []
+
+    for root in sorted(adj):
+        if root in tin:
+            continue
+        start = len(order)
+        sub_load: dict[int, float] = {}
+        sub_gen: dict[int, int] = {}
+        end: dict[int, int] = {}
+        bridges: list[tuple[int, int]] = []  # (bus below the bridge, edge id)
+
+        def visit(v: int) -> None:
+            tin[v] = low[v] = len(order)
+            order.append(v)
+            sub_load[v] = load[v]
+            sub_gen[v] = n_gen.get(v, 0)
+
+        visit(root)
+        stack = [(root, -1, iter(adj[root]))]
+        while stack:
+            v, via, it = stack[-1]
+            for w, eid in it:
+                if eid == via:
+                    continue
+                if w in tin:
+                    low[v] = min(low[v], tin[w])
+                else:
+                    visit(w)
+                    stack.append((w, eid, iter(adj[w])))
+                    break
+            else:
+                stack.pop()
+                end[v] = len(order)
+                if stack:
+                    u = stack[-1][0]
+                    low[u] = min(low[u], low[v])
+                    sub_load[u] += sub_load[v]
+                    sub_gen[u] += sub_gen[v]
+                    if low[v] > tin[u]:
+                        bridges.append((v, via))
+
+        comp = order[start:]
+        comp_load = sum(load[b] for b in comp)
+        comp_gen = sum(n_gen.get(b, 0) for b in comp)
+        for v, eid in bridges:
+            below = order[tin[v]:end[v]]
+            n_out = len(comp) - len(below)
+            load_out = comp_load - sub_load[v]
+            if (sub_load[v], len(below)) <= (load_out, n_out):
+                part = (len(below), sub_load[v], sub_gen[v], below)
+            else:
+                below_set = set(below)
+                rest = [b for b in comp if b not in below_set]
+                part = (n_out, load_out, comp_gen - sub_gen[v], rest)
+            n, mw, ng, buses = part
+            br = edges[eid]
+            out.append(RadialOutage(
+                br.fbus, br.tbus, n, mw, ng,
+                sorted(buses) if n <= max_listed else [],
+            ))
+    return out
+
+
+_KIND_ORDER = ("uncontrolled islanding", "generation lost", "load lost", "no load or generation")
+
+
+def format_radial_outages_view(outages: list[RadialOutage], max_rows: int = 40) -> str:
+    """Compact text view of radial branches for the LLM, worst kind first."""
+    header = "Topology: radial branches (an outage of one of them alone cuts part of the network off).\n"
+    if not outages:
+        return header + "[No radial branches: every in-service branch has an alternative path.]\n"
+
+    counts = {k: 0 for k in _KIND_ORDER}
+    for o in outages:
+        counts[o.kind] += 1
+    summary = ", ".join(f"{k}: {n}" for k, n in counts.items() if n)
+
+    ranked = sorted(
+        outages,
+        key=lambda o: (_KIND_ORDER.index(o.kind), -o.load_mw, -o.n_buses, o.fbus, o.tbus),
+    )
+    rows = ["fbus | tbus | kind | buses cut off | load cut off (MW) | gens cut off"]
+    for o in ranked[:max_rows]:
+        listed = ",".join(str(b) for b in o.buses) if o.buses else f"{o.n_buses} buses"
+        rows.append(
+            f"{o.fbus} | {o.tbus} | {o.kind} | {listed} | {o.load_mw:.1f} | {o.n_generators}"
+        )
+    more = len(ranked) - max_rows
+    if more > 0:
+        rows.append(f"... {more} more not shown")
+
+    note = (
+        f"[{len(outages)} radial branch(es) — {summary}.\n"
+        " Load lost and uncontrolled islanding follow from topology alone; no solve is needed\n"
+        " to know the outcome. Generation lost leaves the main island solvable but may move\n"
+        " the reference bus.]"
+    )
+    return header + "\n".join(rows) + "\n" + note
+
+
+# ---------------------------------------------------------------------------
+# Reference buses per island
+# ---------------------------------------------------------------------------
+
+@dataclass
+class IslandReference:
+    """Reference buses of one island and which of them have a generator in service."""
+
+    buses: list[int]
+    load_mw: float
+    references: list[int]
+    with_generation: list[int]
+
+    @property
+    def problem(self) -> str | None:
+        if not self.references:
+            return "no reference bus"
+        if not self.with_generation:
+            return "reference bus without a generator in service"
+        if len(self.references) > 1:
+            return "more than one reference bus (each one fixes an angle)"
+        return None
+
+
+def reference_check(net: MATNetwork) -> list[IslandReference]:
+    """Reference buses (type 3) in every island of in-service branches.
+
+    Islands made only of isolated buses (type 4) are left out. Bus types are
+    read, never changed.
+    """
+    types = {b.bus_i: b.type for b in net.buses}
+    load = {b.bus_i: b.Pd for b in net.buses}
+    gen_buses = {g.bus for g in net.generators if g.status > 0}
+    out = []
+    for buses in _island_groups(net):
+        if all(types[b] == ISOLATED_BUS for b in buses):
+            continue
+        refs = [b for b in buses if types[b] == REF_BUS]
+        out.append(IslandReference(
+            buses=buses,
+            load_mw=sum(load[b] for b in buses),
+            references=refs,
+            with_generation=[b for b in refs if b in gen_buses],
+        ))
+    return out
+
+
+def format_reference_check_view(islands: list[IslandReference], max_rows: int = 20) -> str:
+    """Compact text view of the reference check for the LLM."""
+    header = "Topology: reference buses per island (in-service branches).\n"
+    problems = [i for i in islands if i.problem]
+    refs = sorted(b for i in islands for b in i.references)
+    lines = [f"Islands: {len(islands)}. Reference buses: {refs if refs else 'none'}."]
+    if not problems:
+        lines.append("[Every island has exactly one reference bus with a generator in service.]")
+        return header + "\n".join(lines) + "\n"
+
+    lines.append("island buses | load (MW) | reference buses | problem")
+    for i in sorted(problems, key=lambda i: -i.load_mw)[:max_rows]:
+        listed = ",".join(map(str, i.buses)) if len(i.buses) <= 10 else f"{len(i.buses)} buses from {i.buses[0]}"
+        lines.append(
+            f"{listed} | {i.load_mw:.1f} | {i.references or 'none'} | {i.problem}"
+        )
+    more = len(problems) - max_rows
+    if more > 0:
+        lines.append(f"... {more} more not shown")
+    lines.append(
+        "[Bus types are not changed in the base model. A new reference is set only in a\n"
+        " working copy, at the in-service generator with the largest Pmax in that island.]"
+    )
+    return header + "\n".join(lines) + "\n"

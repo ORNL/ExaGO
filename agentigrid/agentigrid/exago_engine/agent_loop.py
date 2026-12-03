@@ -51,7 +51,13 @@ from agentigrid.exago_parsers import (
     results_summary_for_app,
 )
 from agentigrid.exago_parsers.matpower_model import MATNetwork
+from agentigrid.rag import build_query, build_retriever, resolve_query_mode
 from agentigrid.exago_parsers.opflow_results import OPFLOWResult
+from agentigrid.exago_engine import affected_group
+from agentigrid.exago_engine import base_comparison
+from agentigrid.exago_engine import load_power
+from agentigrid.exago_engine import marginal_cost
+from agentigrid.exago_engine import solver_verdict
 from agentigrid.exago_engine import topology
 from agentigrid.exago_engine import contingency
 from agentigrid.exago_engine import relief as relief_search
@@ -765,6 +771,14 @@ class SearchSession:
     benchmark_result: Optional[dict] = None
 
 
+
+# Placed above retrieved references: corpus examples come from other networks.
+RAG_REFERENCE_CAUTION = (
+    "These references come from other networks and describe bus numbers instead of giving them. "
+    "Take every bus, branch and generator number from THIS network's data, never from a reference, "
+    "and never write angle brackets or placeholder words in a response."
+)
+
 class AgentLoopController:
     """Drives the iterative LLM-driven search."""
 
@@ -799,8 +813,25 @@ class AgentLoopController:
     ) -> None:
         self._config = config
         self._backend: LLMBackend = create_backend(config.llm)
+        # Optional retrieval grounding (off by default). AGENTIGRID_RAG_MODE is one
+        # of off | basic | corrective (AGENTIGRID_RAG=1/0 still maps to basic/off).
+        # Every mode exposes the same .enabled / .retrieve() surface, and "off"
+        # needs none of the optional RAG dependencies.
+        self._retriever = build_retriever(
+            host=os.environ.get("OLLAMA_HOST") or getattr(config.llm, "ollama_host", None) or "http://localhost:11434",
+        )
+        # A run that asked for retrieval must not silently run without it: stop
+        # here (RAGUnavailable) if the store is missing/empty or the embedder is down.
+        _preflight = getattr(self._retriever, "preflight", None)
+        if callable(_preflight):
+            _preflight()
+        # Query mode (AGENTIGRID_RAG_QUERY = goal | state | error) is resolved once
+        # per run; an unknown value raises here rather than silently running
+        # another configuration.
+        self._rag_query_mode = resolve_query_mode()
         self._executor = SimulationExecutor(config.exago, config.output)
         self._journal = SearchJournal()
+        self._journal.rag_log = []   # one record per retrieval (RAG on only)
         self._quiet = quiet
         self._on_iteration = on_iteration
         self._on_phase = on_phase
@@ -1402,9 +1433,32 @@ class AgentLoopController:
             steering_directives=self._active_steering_directives or None,
             current_iteration=iteration,
         )
+        _feedback_for_query = self._error_feedback
         self._error_feedback = None  # consumed
 
+        # Retrieval grounds the generation step only; the deterministic validator
+        # never sees it. A failed or empty retrieval leaves the prompt unchanged.
+        # The query is the goal text (default) or, with AGENTIGRID_RAG_QUERY=state /
+        # error, built from the latest solve and the previous iteration's errors.
+        _retrieved = ""
+        if self._retriever.enabled:
+            _query = build_query(self._rag_query_mode, goal, self._latest_opflow, _feedback_for_query)
+            _retrieved = self._retriever.retrieve(_query)
+            self._log_retrieval(iteration, _query, _retrieved)
+        if _retrieved:
+            user_prompt = (
+                "=== Section B: Reference Material (retrieved) ===\n"
+                f"{RAG_REFERENCE_CAUTION}\n"
+                f"{_retrieved}\n\n{user_prompt}"
+            )
+
         if self._on_phase:
+            if self._retriever.enabled:
+                # "rag_retrieved:<refs>:<top score>" feeds the UI's grounding caption
+                # (0 refs under corrective = context withheld).
+                _scores = [float(x) for x in re.findall(r"score (\d+\.\d+)", _retrieved)]
+                _top = max(_scores) if _scores else 0.0
+                self._on_phase(iteration, f"rag_retrieved:{_retrieved.count('[ref ')}:{_top:.2f}")
             self._on_phase(iteration, "llm_request")
 
         # A terminal API error raises LLMCallFailed: only a received answer gets here,
@@ -2230,7 +2284,7 @@ class AgentLoopController:
         "mode", "entity", "power_factor", "mutation", "candidate_set", "feasibility",
         "metric", "feasibility_predicate", "entity_dispatchable", "entity_cost_coeffs",
         # C.5 contingency screen — an identical study is deterministic and served from cache.
-        "substation_depth", "contingency_order", "components",
+        "substation_depth", "nearest_buses", "contingency_order", "components",
         # C.7 relief — a screen with relief is a different study from one without.
         "relief_measures",
         # C.8 Path A reserve minimization — the minimize flag changes the study.
@@ -3049,6 +3103,9 @@ class AgentLoopController:
         task_idx_for_ctg: list[int] = []  # task index → contingency index
         build_errors: list[str] = []
         skipped: set[int] = set()
+        detached_notes: dict[int, str] = {}
+        islanding: set[int] = set()
+        split_islands = self._config.search.contingency_detached_islands
 
         for idx, ctg in enumerate(contingencies):
             raw_cmds = [vlimits_cmd] + ctg.commands()
@@ -3070,6 +3127,15 @@ class AgentLoopController:
                 build_errors.append(f"{ctg.label()}: {exc}")
                 skipped.add(idx)
                 continue
+            if split_islands:
+                islands = topology.islands_after_outage(modified_net)
+                if islands.detached:
+                    detached_notes[idx] = "; ".join(p.describe() for p in islands.detached)
+                if islands.islanding:
+                    islanding.add(idx)
+                    continue
+                if islands.detached:
+                    modified_net = topology.take_out_detached(modified_net, islands)
             sim_tasks.append(
                 (modified_net, "opflow", -(iteration * 10000 + idx), self._build_extra_args())
             )
@@ -3124,6 +3190,24 @@ class AgentLoopController:
                 })
                 continue
 
+            if idx in islanding:
+                contingency_summaries.append({
+                    "label": ctg.label(),
+                    "order": ctg.order,
+                    "kinds": [e.kind for e in ctg.elements],
+                    "tiers": [e.tier for e in ctg.elements],
+                    "elements": [e.to_command() for e in ctg.elements],
+                    "passed": False,
+                    "voltage_min": 0.0,
+                    "voltage_max": 0.0,
+                    "max_line_loading_pct": 0.0,
+                    "violations": 0,
+                    "status": "ISLANDING",
+                    "reason": detached_notes[idx],
+                    "detached": detached_notes[idx],
+                })
+                continue
+
             sim_result = results_by_ctg.get(idx)
             opflow = None
             if sim_result is not None:
@@ -3151,6 +3235,8 @@ class AgentLoopController:
                 "status": opflow.convergence_status if opflow else "FAILED",
                 "reason": reason,
             })
+            if idx in detached_notes:
+                contingency_summaries[-1]["detached"] = detached_notes[idx]
 
         reference_out = {
             "passed": ref_passed,
@@ -3226,6 +3312,18 @@ class AgentLoopController:
             self._error_feedback = "contingency 'substation_depth' must be >= 0."
             return "error", True
 
+        nearest = data.get("nearest_buses")
+        if nearest is not None:
+            try:
+                nearest = int(nearest)
+            except (TypeError, ValueError):
+                nearest = 0
+            if nearest < 1:
+                self._error_feedback = (
+                    f"contingency 'nearest_buses' must be an integer >= 1, got {data.get('nearest_buses')!r}."
+                )
+                return "error", True
+
         try:
             order = int(data.get("contingency_order", 1))
         except (TypeError, ValueError):
@@ -3274,7 +3372,10 @@ class AgentLoopController:
 
         # --- enumerate ---
         try:
-            affected = contingency.find_affected_elements(net, changed, depth)
+            if nearest is not None:
+                affected = contingency.find_nearest_elements(net, changed, nearest)
+            else:
+                affected = contingency.find_affected_elements(net, changed, depth)
             pool = contingency.outages_from(affected, tuple(components))
             contingencies = contingency.enumerate_contingencies(pool, order)
         except ValueError as exc:
@@ -3284,7 +3385,7 @@ class AgentLoopController:
         if not contingencies:
             self._error_feedback = (
                 f"No contingencies enumerated around {changed.label()} "
-                f"(substation_depth={depth}, components={components}). The substations in "
+                f"({affected.scope_text()}, components={components}). The buses in "
                 "scope may have no outage-eligible elements of the requested kinds."
             )
             return "error", True
@@ -3301,7 +3402,7 @@ class AgentLoopController:
             self._latest_results_text = "\n".join([
                 f"Contingency screen (N-{order}) around changed element {changed.label()}: "
                 f"{len(contingencies)} contingencies over {len(affected.substations)} "
-                f"substations / {len(affected.buses)} buses within substation depth {depth}.",
+                f"substations / {len(affected.buses)} buses {affected.scope_text()}.",
                 "",
                 f"VERDICT: {verdict}",
                 "",
@@ -3328,8 +3429,8 @@ class AgentLoopController:
         self._print(
             f'[Iter {iteration}] LLM action: contingency sweep — "{description}" '
             f"(changed {changed.label()}, N-{order}, {len(contingencies)} contingencies, "
-            f"{len(affected.substations)} substations / {len(affected.buses)} buses within "
-            f"depth {depth})"
+            f"{len(affected.substations)} substations / {len(affected.buses)} buses "
+            f"{affected.scope_text()})"
         )
 
         if self._on_phase:
@@ -3934,8 +4035,8 @@ class AgentLoopController:
         header = [
             f"Contingency screen (N-{order}) around changed element {changed.label()} "
             f"(excluded from outages): {n_total} contingencies over "
-            f"{len(affected.substations)} substations / {len(affected.buses)} buses within "
-            f"substation depth {affected.depth}.",
+            f"{len(affected.substations)} substations / {len(affected.buses)} buses "
+            f"{affected.scope_text()}.",
             "Substations by tier (id = lowest bus number; transformers add no hop): "
             + "; ".join(tier_parts) + ".",
             f"Affected elements: {len(affected.branches)} branches, {len(affected.gens)} "
@@ -3964,6 +4065,16 @@ class AgentLoopController:
         else:
             header.append("  (none)")
         header.append("")
+
+        cut_off = [s for s in contingency_summaries if s.get("detached") and s["passed"]]
+        if cut_off:
+            header.append(
+                f"PASSED with load or generation cut off ({len(cut_off)}); "
+                "only the main island was solved:"
+            )
+            for s in cut_off:
+                header.append(f"{s['label']:<36} | {s['detached']}")
+            header.append("")
 
         # N-2: which elements the failures come from.
         if order > 1 and failed:
@@ -4221,6 +4332,16 @@ class AgentLoopController:
         query_type = (data.get("query_type") or "").strip().lower()
         if query_type == "scenario_voltage_spread":
             return self._handle_scenario_voltage_spread(iteration, data)
+        if query_type == "base_comparison":
+            return self._handle_base_comparison(iteration, data)
+        if query_type == "affected_group":
+            return self._handle_affected_group(iteration, data)
+        if query_type == "marginal_cost":
+            return self._handle_marginal_cost(iteration, data)
+        if query_type == "solver_verdict":
+            return self._handle_solver_verdict(iteration, data)
+        if query_type == "load_power":
+            return self._handle_load_power(iteration, data)
         if query_type:
             return self._handle_topology_analyze(iteration, data, query_type)
 
@@ -4241,6 +4362,143 @@ class AgentLoopController:
 
         return "analyze", True
 
+    def _handle_load_power(
+        self, iteration: int, data: dict
+    ) -> tuple[str, bool]:
+        """P and Q of a load from "S" or "P" with "pf" (and "leading": true for Q < 0)."""
+        net = self._current_network or self._base_network
+        if net is None:
+            self._error_feedback = "No network loaded; cannot compute load power."
+            return "error", True
+        try:
+            values = {k: (None if data.get(k) is None else float(data[k])) for k in ("S", "P", "pf")}
+            lp = load_power.load_power(
+                net, s_mva=values["S"], p_mw=values["P"], pf=values["pf"],
+                leading=bool(data.get("leading", False)),
+            )
+        except (TypeError, ValueError) as exc:
+            self._error_feedback = (
+                f"load_power: {exc}. Give 'S' (MVA) and 'pf', 'P' (MW) and 'pf', "
+                f"or 'P' alone; add \"leading\": true for a capacitive load."
+            )
+            return "error", True
+        result_text = load_power.format_load_power_view(lp)
+        query_desc = f"load_power P={lp.p_mw:.2f} Q={lp.q_mvar:.2f}"
+
+        self._latest_results_text = result_text
+        self._print(f"[Iter {iteration}] LLM action: analyze — {query_desc}")
+        logger.info("Load power result:\n%s", result_text)
+        self._journal.add_analysis(
+            iteration=iteration,
+            query=query_desc,
+            result_summary=result_text[:200],
+        )
+        return "analyze", True
+
+    def _handle_solver_verdict(
+        self, iteration: int, data: dict
+    ) -> tuple[str, bool]:
+        """Verdict on the latest run (or ``"iteration"``) from its last exit message."""
+        raw_iter = data.get("iteration")
+        if raw_iter is None:
+            run, label = self._latest_opflow, "latest run"
+        else:
+            try:
+                it = int(raw_iter)
+            except (TypeError, ValueError):
+                self._error_feedback = f"'iteration' must be an integer, got {raw_iter!r}."
+                return "error", True
+            run, label = self._opflow_results_cache.get(it), f"iteration {it}"
+        if run is None:
+            self._error_feedback = f"No simulation results available for the {label}."
+            return "error", True
+
+        net = self._current_network or self._base_network
+        priced = net is None or any(any(c != 0 for c in gc.coeffs) for gc in net.gencost)
+        v = solver_verdict.solver_verdict(run, priced=priced)
+        result_text = solver_verdict.format_solver_verdict_view(v, label)
+        query_desc = f"solver_verdict {label}: {v.verdict}"
+
+        self._latest_results_text = result_text
+        self._print(f"[Iter {iteration}] LLM action: analyze — {query_desc}")
+        logger.info("Solver verdict result:\n%s", result_text)
+        self._journal.add_analysis(
+            iteration=iteration,
+            query=query_desc,
+            result_summary=result_text[:200],
+        )
+        return "analyze", True
+
+    def _handle_marginal_cost(
+        self, iteration: int, data: dict
+    ) -> tuple[str, bool]:
+        """Marginal cost of every unit in service, cheapest first.
+
+        Uses the output of the latest run, or the case file when no run exists.
+        """
+        net = self._current_network or self._base_network
+        if net is None:
+            self._error_feedback = "No network loaded; cannot compute marginal costs."
+            return "error", True
+        if self._latest_opflow is not None and self._latest_opflow.generators:
+            generators, label = self._latest_opflow.generators, "latest run"
+        else:
+            generators, label = net.generators, "case file dispatch"
+        units = marginal_cost.unit_costs(generators, net.gencost)
+        result_text = marginal_cost.format_marginal_cost_view(units, label)
+        query_desc = f"marginal_cost ({label}, {len(units)} units)"
+
+        self._latest_results_text = result_text
+        self._print(f"[Iter {iteration}] LLM action: analyze — {query_desc}")
+        logger.info("Marginal cost result:\n%s", result_text)
+        self._journal.add_analysis(
+            iteration=iteration,
+            query=query_desc,
+            result_summary=result_text[:200],
+        )
+        return "analyze", True
+
+    def _handle_base_comparison(
+        self, iteration: int, data: dict
+    ) -> tuple[str, bool]:
+        """Compare a run with the base case, violation by violation.
+
+        Uses the latest run, or the run of ``"iteration"`` when given.
+        """
+        raw_iter = data.get("iteration")
+        if raw_iter is None:
+            run = self._latest_opflow
+            label = "latest run"
+        else:
+            try:
+                it = int(raw_iter)
+            except (TypeError, ValueError):
+                self._error_feedback = f"'iteration' must be an integer, got {raw_iter!r}."
+                return "error", True
+            run = self._opflow_results_cache.get(it)
+            label = f"iteration {it}"
+            if run is None:
+                self._error_feedback = f"No results stored for iteration {it}."
+                return "error", True
+        if run is None:
+            self._error_feedback = "No simulation results available to compare."
+            return "error", True
+
+        limits = _bus_limits_from_network(self._base_network) if self._base_network else None
+        cmp = base_comparison.compare_with_base(self._base_opflow_result, run, limits)
+        result_text = base_comparison.format_base_comparison_view(cmp, label)
+        query_desc = f"base_comparison {label}: {cmp.verdict}"
+
+        self._latest_results_text = result_text
+        self._print(f"[Iter {iteration}] LLM action: analyze — {query_desc}")
+        logger.info("Base comparison %s result:\n%s", label, result_text)
+        self._journal.add_analysis(
+            iteration=iteration,
+            query=query_desc,
+            result_summary=result_text[:200],
+        )
+        return "analyze", True
+
     def _handle_topology_analyze(
         self, iteration: int, data: dict, query_type: str
     ) -> tuple[str, bool]:
@@ -4250,8 +4508,12 @@ class AgentLoopController:
         around the element a mutation changes — exactly what a contingency sweep
         with the same mutation would test.
         incident_branches: the branch circuits touching one bus.
+        radial_branches: every branch whose outage alone cuts part of the
+        network off, with what is cut off.
+        reference_check: reference buses in every island, and islands without
+        exactly one reference bus with a generator in service.
         """
-        _VALID = ("affected_elements", "incident_branches")
+        _VALID = ("affected_elements", "incident_branches", "radial_branches", "reference_check")
         if query_type not in _VALID:
             self._error_feedback = (
                 f"Unknown query_type '{query_type}'. "
@@ -4291,7 +4553,7 @@ class AgentLoopController:
             result_text = contingency.format_affected_elements_view(affected)
             query_desc = f"affected_elements {changed.label()} depth={depth}"
 
-        else:  # incident_branches
+        elif query_type == "incident_branches":
             raw_bus = data.get("bus")
             if raw_bus is None:
                 self._error_feedback = "incident_branches requires a 'bus' field (integer bus number)."
@@ -4310,6 +4572,17 @@ class AgentLoopController:
             result_text = topology.format_incident_branches_view(bus, branches)
             query_desc = f"incident_branches bus={bus}"
 
+        elif query_type == "radial_branches":
+            outages = topology.radial_outages(net)
+            result_text = topology.format_radial_outages_view(outages)
+            query_desc = f"radial_branches ({len(outages)} found)"
+
+        elif query_type == "reference_check":
+            islands = topology.reference_check(net)
+            result_text = topology.format_reference_check_view(islands)
+            n_bad = sum(1 for i in islands if i.problem)
+            query_desc = f"reference_check ({len(islands)} islands, {n_bad} with a problem)"
+
         self._latest_results_text = result_text
         self._print(f"[Iter {iteration}] LLM action: analyze (topology) — {query_desc}")
         logger.info("Topology query %s result:\n%s", query_desc, result_text)
@@ -4320,6 +4593,83 @@ class AgentLoopController:
             result_summary=result_text[:200],
         )
 
+        return "analyze", True
+
+    def _latest_scenario_spread(self) -> list[dict] | None:
+        """Per-bus voltage spread for the most recent SOPFLOW iteration, or None."""
+        from agentigrid.exago_parsers import compute_scenario_voltage_spread
+
+        # Most recent simulation iteration's workdir (same exago_command cwd
+        # approach the report's absorption/variability blocks use).
+        cwd = None
+        for e in reversed(self._journal.entries):
+            if e.mode not in ("fresh", "accumulative"):
+                continue
+            cmd = e.exago_command or {}
+            if cmd.get("cwd"):
+                cwd = cmd["cwd"]
+                break
+        if not cwd:
+            return None
+        try:
+            return compute_scenario_voltage_spread(Path(cwd))
+        except Exception:  # noqa: BLE001 — never crash the loop on a bad workdir
+            return None
+
+    def _handle_affected_group(
+        self, iteration: int, data: dict
+    ) -> tuple[str, bool]:
+        """Group of most affected buses for one metric (at least 80% of the worst)."""
+        metric = (data.get("metric") or "").strip().lower()
+        if metric not in affected_group.METRICS:
+            self._error_feedback = (
+                f"affected_group requires 'metric', one of: "
+                f"{', '.join(affected_group.METRICS)}; got {metric!r}."
+            )
+            return "error", True
+
+        net = self._base_network
+        limits = _bus_limits_from_network(net) if net else None
+        areas = {b.bus_i: b.area for b in net.buses} if net else None
+        run = self._latest_opflow
+        label = "latest run"
+
+        if metric == "scenario_spread":
+            if self._config.search.application != "sopflow":
+                self._error_feedback = "metric 'scenario_spread' is only available for SOPFLOW."
+                return "error", True
+            rows = self._latest_scenario_spread()
+            if not rows:
+                self._error_feedback = (
+                    "No per-scenario voltages are available for the current SOPFLOW "
+                    "iteration. Run a SOPFLOW solve first."
+                )
+                return "error", True
+            values = {r["bus"]: r["v_range"] for r in rows}
+            label = f"{rows[0].get('n_scenarios', 0)} scenarios"
+        elif run is None:
+            self._error_feedback = "No simulation results available."
+            return "error", True
+        elif metric == "voltage_change":
+            if self._base_opflow_result is None:
+                self._error_feedback = "Base case results are not available."
+                return "error", True
+            values = affected_group.voltage_change(self._base_opflow_result, run)
+        else:
+            values = affected_group.limit_distance(run, limits)
+
+        result = affected_group.affected_group(metric, values, areas)
+        result_text = affected_group.format_affected_group_view(result, label)
+        query_desc = f"affected_group {metric}: {len(result.group)} bus(es)"
+
+        self._latest_results_text = result_text
+        self._print(f"[Iter {iteration}] LLM action: analyze — {query_desc}")
+        logger.info("Affected group result:\n%s", result_text)
+        self._journal.add_analysis(
+            iteration=iteration,
+            query=query_desc,
+            result_summary=result_text[:200],
+        )
         return "analyze", True
 
     def _handle_scenario_voltage_spread(
@@ -4333,8 +4683,6 @@ class AgentLoopController:
         LLM/backend call. Fully guarded so a missing/cleaned workdir just yields
         an informative error instead of crashing.
         """
-        from agentigrid.exago_parsers import compute_scenario_voltage_spread
-
         if self._config.search.application != "sopflow":
             self._error_feedback = (
                 "query_type 'scenario_voltage_spread' is only available for the "
@@ -4351,23 +4699,7 @@ class AgentLoopController:
         if k <= 0:
             k = 10
 
-        # Most recent simulation iteration's workdir (same exago_command cwd
-        # approach the report's absorption/variability blocks use).
-        cwd = None
-        for e in reversed(self._journal.entries):
-            if e.mode not in ("fresh", "accumulative"):
-                continue
-            cmd = e.exago_command or {}
-            if cmd.get("cwd"):
-                cwd = cmd["cwd"]
-                break
-
-        spread_rows = None
-        if cwd:
-            try:
-                spread_rows = compute_scenario_voltage_spread(Path(cwd))
-            except Exception:  # noqa: BLE001 — never crash the loop on a bad workdir
-                spread_rows = None
+        spread_rows = self._latest_scenario_spread()
 
         if not spread_rows:
             self._error_feedback = (
@@ -4619,7 +4951,8 @@ class AgentLoopController:
                 gencost_list = net_for_info.gencost
                 ref_bus_ids = {b.bus_i for b in net_for_info.buses if b.type == 3}
             show_cost = "cost" in q or "coeff" in q or "detail" in q or "dispatch" in q
-            for i, g in enumerate(sorted(opf.generators, key=lambda g: -g.Pg)):
+            # gencost rows follow the case order, so keep each generator's index
+            for i, g in sorted(enumerate(opf.generators), key=lambda ig: -ig[1].Pg):
                 status = "ON" if g.status == 1 else "OFF"
                 bus_type = " [SLACK]" if g.bus in ref_bus_ids else ""
                 cost_str = ""
@@ -4922,9 +5255,46 @@ class AgentLoopController:
     # Finalization
     # ------------------------------------------------------------------
 
+    def _log_retrieval(self, iteration: int, query: str, injected: str) -> None:
+        """Journal what retrieval did in this iteration (rag_log): the query, the
+        scored hits, the grader's verdict and action, and a hash of the injected
+        block, so runs can be audited per iteration."""
+        if not getattr(self._retriever, "enabled", False):
+            return
+        try:
+            import hashlib
+            rec = {
+                "iteration": iteration,
+                "query_mode": self._rag_query_mode,
+                "query": query,
+                "query_sha256": hashlib.sha256(query.encode("utf-8")).hexdigest(),
+                "injected_chars": len(injected or ""),
+                "injected_sha256": hashlib.sha256(injected.encode("utf-8")).hexdigest() if injected else None,
+                **dict(getattr(self._retriever, "last_trace", {}) or {}),
+            }
+            self._journal.rag_log.append(rec)
+        except Exception as exc:  # telemetry must never break a run
+            logger.warning("Could not journal retrieval for iteration %s: %s", iteration, exc)
+
     @log_scope(logger, "ExaGO finalization")
     def _finalize(self, session: SearchSession, elapsed_seconds: float) -> None:
         """Print summary and save journal."""
+        _rag_enabled = self._retriever.enabled
+        self._journal.rag_enabled = _rag_enabled
+        try:
+            from agentigrid.rag import resolve_rag_mode, resolve_crag_grader
+            _desc = getattr(self._retriever, "describe", None)
+            _mode = resolve_rag_mode()
+            self._journal.rag_config = {
+                **(_desc() if callable(_desc) else {}),
+                "mode_env": _mode,
+                "query_mode": self._rag_query_mode,
+            }
+            if _mode == "corrective":   # the grader only exists in corrective mode
+                self._journal.rag_config["grader_env"] = resolve_crag_grader()
+        except Exception:
+            self._journal.rag_config = None
+        session.rag_enabled = _rag_enabled
         tokens_before_analysis = self._ledger.total
         if self._pending_explore is not None:      # session ended right after an explore
             dirs, best = self._pending_explore
