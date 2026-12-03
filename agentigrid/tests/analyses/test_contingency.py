@@ -796,3 +796,67 @@ class TestDetachedIslands:
         assert s["status"] == "ISLANDING"
         assert s["reason"].startswith("uncontrolled islanding: buses [76]")
         assert len(solved) < len(summaries)
+
+
+_MUTATION_77 = {"action": "add_load_at_bus", "bus": 77, "Pd": 50.0}
+
+
+@pytest.mark.skipif(not _has_118, reason="ieee_118_bus_v10.m not available")
+class TestNearestBuses:
+    """Neighbor search by hop count (nearest_buses) around bus 77 of the IEEE 118 case."""
+
+    @pytest.fixture
+    def net(self):
+        return parse_matpower(IEEE118)
+
+    def test_elements_of_the_six_tied_neighbors(self, net):
+        a = C.find_nearest_elements(net, _LOAD_77, 3)
+        assert [b["bus"] for b in a.buses if b["tier"] == 1] == [69, 75, 76, 78, 80, 82]
+        assert len(a.branches) == 24
+        assert [g["bus"] for g in a.gens] == [69, 76, 80]
+        assert [ld["bus"] for ld in a.loads] == [75, 76, 78, 80, 82]
+        assert a.to_dict()["nearest_buses"] == 3
+        assert a.scope_text() == "of the 3 nearest buses by hop count (6 with ties, up to 1 hop(s))"
+
+    def test_n2_count(self, net):
+        a = C.find_nearest_elements(net, _LOAD_77, 3)
+        pool = C.outages_from(a, ("branch", "gen", "load"))
+        assert len(pool) == 32
+        assert len(C.enumerate_contingencies(pool, 2)) == 496
+
+    def test_handler_uses_hop_count(self, tmp_path):
+        controller, _ = TestContingencyHandler()._controller(tmp_path)
+        with patch("agentigrid.exago_engine.agent_loop.parse_simulation_result_for_app",
+                   return_value=_opflow(feasible=True)):
+            kind, ok = controller._handle_contingency_sweep(1, {
+                "mode": "contingency", "mutation": _MUTATION_77,
+                "nearest_buses": 3, "contingency_order": 1,
+                "components": ["branch", "gen", "load"],
+                "feasibility": {"Vmin": 0.9, "Vmax": 1.1},
+            })
+        assert (kind, ok) == ("sweep", True)
+        entry = controller._journal.entries[-1]
+        assert len(entry.explored_variants) == 32
+        assert entry.contingency_meta["affected"]["nearest_buses"] == 3
+        assert "of the 3 nearest buses by hop count" in controller._latest_results_text
+
+    def test_handler_rejects_bad_value(self, tmp_path):
+        controller, _ = TestContingencyHandler()._controller(tmp_path)
+        kind, ok = controller._handle_contingency_sweep(1, {
+            "mode": "contingency", "mutation": _MUTATION_77, "nearest_buses": 0,
+        })
+        assert kind == "error"
+        assert "nearest_buses" in controller._error_feedback
+
+
+def test_describe_scope_nearest_buses():
+    from agentigrid.exago_engine.journal import describe_contingency_scope
+    text = describe_contingency_scope({
+        "changed_element": {"type": "load", "bus": 77},
+        "affected": {
+            "nearest_buses": 3,
+            "buses": [{"bus": 77, "substation": 77, "tier": 0}, {"bus": 78, "substation": 78, "tier": 1}],
+            "branches": [], "gens": [], "loads": [], "shunts": [],
+        },
+    })
+    assert text.startswith("around load at bus 77; the 3 nearest buses by hop count (up to 1 hop(s))")

@@ -76,9 +76,18 @@ def describe_contingency_scope(meta: dict) -> str:
         buses = aff.get("buses") or []
         n_subs = len({b["substation"] for b in buses})
         n_tiers = max((b["tier"] for b in buses), default=-1) + 1
+        if aff.get("nearest_buses") is not None:
+            scope = (
+                f"the {aff['nearest_buses']} nearest buses by hop count "
+                f"(up to {n_tiers - 1} hop(s))"
+            )
+        else:
+            scope = (
+                f"{n_subs} substations in {n_tiers} tier(s) within "
+                f"substation depth {meta.get('substation_depth', '?')}"
+            )
         return (
-            f"around {what}; {n_subs} substations in {n_tiers} tier(s) within "
-            f"substation depth {meta.get('substation_depth', '?')} "
+            f"around {what}; {scope} "
             f"({len(buses)} buses, {len(aff.get('branches') or [])} branches, "
             f"{len(aff.get('gens') or [])} generators, {len(aff.get('loads') or [])} loads, "
             f"{len(aff.get('shunts') or [])} shunts)"
