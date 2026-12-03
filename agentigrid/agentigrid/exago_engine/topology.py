@@ -204,3 +204,104 @@ def format_incident_branches_view(bus: int, branches: list[Branch]) -> str:
         f" independent branch-outage contingency.]"
     )
     return header + "\n".join(rows) + "\n" + note
+
+
+# ---------------------------------------------------------------------------
+# Islands after an outage
+# ---------------------------------------------------------------------------
+
+REF_BUS = 3
+
+
+@dataclass
+class DetachedPart:
+    """A part of the network cut off from the main island."""
+
+    buses: list[int]
+    load_mw: float
+    has_generation: bool
+
+    @property
+    def kind(self) -> str:
+        if self.has_generation and self.load_mw > 0:
+            return "uncontrolled islanding"
+        if self.load_mw > 0:
+            return "load lost"
+        if self.has_generation:
+            return "generation lost"
+        return "no load or generation"
+
+
+@dataclass
+class OutageIslands:
+    """Islands of a network after an outage.
+
+    ``main`` is the island with the most load (then the most buses). Every
+    other island is in ``detached``. ``new_reference`` is set when the main
+    island has no reference bus with a generator in service: it is the bus of
+    the largest generator in service in the main island (by Pmax, then the
+    lowest bus number).
+    """
+
+    main: list[int]
+    detached: list[DetachedPart]
+    new_reference: int | None = None
+
+    @property
+    def islanding(self) -> bool:
+        """True if a detached part has both generation and load."""
+        return any(p.kind == "uncontrolled islanding" for p in self.detached)
+
+
+def islands_after_outage(net: MATNetwork) -> OutageIslands:
+    """Split ``net`` into islands using in-service branches only.
+
+    Pass the network with the outage already applied (status 0 on the
+    outaged branches or generators).
+    """
+    parent: dict[int, int] = {b.bus_i: b.bus_i for b in net.buses}
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for br in net.branches:
+        if br.status == 0 or br.fbus not in parent or br.tbus not in parent:
+            continue
+        ra, rb = find(br.fbus), find(br.tbus)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+
+    groups: dict[int, list[int]] = {}
+    for bus in sorted(parent):
+        groups.setdefault(find(bus), []).append(bus)
+
+    load = {b.bus_i: b.Pd for b in net.buses}
+    in_service = [g for g in net.generators if g.status > 0 and g.bus in parent]
+    gen_buses = {g.bus for g in in_service}
+
+    def island_load(buses: list[int]) -> float:
+        return sum(load[b] for b in buses)
+
+    main = max(groups.values(), key=lambda bs: (island_load(bs), len(bs)))
+    main_set = set(main)
+    detached = [
+        DetachedPart(
+            buses=bs,
+            load_mw=island_load(bs),
+            has_generation=any(b in gen_buses for b in bs),
+        )
+        for bs in groups.values()
+        if bs is not main
+    ]
+
+    ref_buses = {b.bus_i for b in net.buses if b.type == REF_BUS}
+    new_reference = None
+    if not (ref_buses & main_set & gen_buses):
+        units = [g for g in in_service if g.bus in main_set]
+        if units:
+            new_reference = min(units, key=lambda g: (-g.Pmax, g.bus)).bus
+
+    return OutageIslands(main=main, detached=detached, new_reference=new_reference)
