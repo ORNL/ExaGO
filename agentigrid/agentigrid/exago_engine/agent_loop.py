@@ -2279,7 +2279,7 @@ class AgentLoopController:
         "mode", "entity", "power_factor", "mutation", "candidate_set", "feasibility",
         "metric", "feasibility_predicate", "entity_dispatchable", "entity_cost_coeffs",
         # C.5 contingency screen — an identical study is deterministic and served from cache.
-        "substation_depth", "contingency_order", "components",
+        "substation_depth", "nearest_buses", "contingency_order", "components",
         # C.7 relief — a screen with relief is a different study from one without.
         "relief_measures",
         # C.8 Path A reserve minimization — the minimize flag changes the study.
@@ -3307,6 +3307,18 @@ class AgentLoopController:
             self._error_feedback = "contingency 'substation_depth' must be >= 0."
             return "error", True
 
+        nearest = data.get("nearest_buses")
+        if nearest is not None:
+            try:
+                nearest = int(nearest)
+            except (TypeError, ValueError):
+                nearest = 0
+            if nearest < 1:
+                self._error_feedback = (
+                    f"contingency 'nearest_buses' must be an integer >= 1, got {data.get('nearest_buses')!r}."
+                )
+                return "error", True
+
         try:
             order = int(data.get("contingency_order", 1))
         except (TypeError, ValueError):
@@ -3355,7 +3367,10 @@ class AgentLoopController:
 
         # --- enumerate ---
         try:
-            affected = contingency.find_affected_elements(net, changed, depth)
+            if nearest is not None:
+                affected = contingency.find_nearest_elements(net, changed, nearest)
+            else:
+                affected = contingency.find_affected_elements(net, changed, depth)
             pool = contingency.outages_from(affected, tuple(components))
             contingencies = contingency.enumerate_contingencies(pool, order)
         except ValueError as exc:
@@ -3365,7 +3380,7 @@ class AgentLoopController:
         if not contingencies:
             self._error_feedback = (
                 f"No contingencies enumerated around {changed.label()} "
-                f"(substation_depth={depth}, components={components}). The substations in "
+                f"({affected.scope_text()}, components={components}). The buses in "
                 "scope may have no outage-eligible elements of the requested kinds."
             )
             return "error", True
@@ -3382,7 +3397,7 @@ class AgentLoopController:
             self._latest_results_text = "\n".join([
                 f"Contingency screen (N-{order}) around changed element {changed.label()}: "
                 f"{len(contingencies)} contingencies over {len(affected.substations)} "
-                f"substations / {len(affected.buses)} buses within substation depth {depth}.",
+                f"substations / {len(affected.buses)} buses {affected.scope_text()}.",
                 "",
                 f"VERDICT: {verdict}",
                 "",
@@ -3409,8 +3424,8 @@ class AgentLoopController:
         self._print(
             f'[Iter {iteration}] LLM action: contingency sweep — "{description}" '
             f"(changed {changed.label()}, N-{order}, {len(contingencies)} contingencies, "
-            f"{len(affected.substations)} substations / {len(affected.buses)} buses within "
-            f"depth {depth})"
+            f"{len(affected.substations)} substations / {len(affected.buses)} buses "
+            f"{affected.scope_text()})"
         )
 
         if self._on_phase:
@@ -4015,8 +4030,8 @@ class AgentLoopController:
         header = [
             f"Contingency screen (N-{order}) around changed element {changed.label()} "
             f"(excluded from outages): {n_total} contingencies over "
-            f"{len(affected.substations)} substations / {len(affected.buses)} buses within "
-            f"substation depth {affected.depth}.",
+            f"{len(affected.substations)} substations / {len(affected.buses)} buses "
+            f"{affected.scope_text()}.",
             "Substations by tier (id = lowest bus number; transformers add no hop): "
             + "; ".join(tier_parts) + ".",
             f"Affected elements: {len(affected.branches)} branches, {len(affected.gens)} "
