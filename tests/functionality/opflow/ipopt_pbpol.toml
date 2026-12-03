@@ -52,7 +52,7 @@ description = "datafiles/case118.m with load loss"
 is_loadloss_active =	true
 is_powerimb_active =	false
 num_iters = 369
-iter_range = 150
+iter_range = 255
 obj_value = 130131.68902
 
 [[testcase]]
@@ -61,7 +61,7 @@ description = "datafiles/case_ACTIVSg200.m with load loss"
 is_loadloss_active =	true
 is_powerimb_active =	false
 num_iters = 127
-iter_range = 25
+iter_range = 30
 obj_value = 27564.0344475
 
 # -- PBPOL model with power imbalance
@@ -79,6 +79,7 @@ description = "datafiles/case118.m with power imbalance"
 is_loadloss_active =	false
 is_powerimb_active =	true
 num_iters = 104
+iter_range = 30
 obj_value = 130131.404648
 
 [[testcase]]

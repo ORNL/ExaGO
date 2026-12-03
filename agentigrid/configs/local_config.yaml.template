@@ -27,7 +27,7 @@ llm:
   api_key_env: "ANTHROPIC_API_KEY"     # env var name (unused for local Ollama)
   ollama_host: "http://localhost:11434"
   # ollama_cloud_host: null            # set for Ollama Cloud
-  temperature: 0.3                     # null: not sent (some reasoning models reject it)
+  temperature: null                     # null: not sent (some reasoning models reject it)
   max_tokens: 4096
   # reasoning_effort: "medium"         # openai/Gemini: reasoning_effort; ollama: think ("none" = off)
   # Retries of transient API errors (HTTP 5xx, timeouts, connection errors, 429 rate

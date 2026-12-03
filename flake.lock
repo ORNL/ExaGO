@@ -1,0 +1,45 @@
+{
+  "nodes": {
+    "hiop-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1757607534,
+        "narHash": "sha256-4Q5bwMdeI3xzm5ux0JqmnF7c6sN7JM/ehzkHv2og8KI=",
+        "owner": "LLNL",
+        "repo": "hiop",
+        "rev": "6acee835136e9beddf3570b28739a1b1001e528a",
+        "type": "github"
+      },
+      "original": {
+        "owner": "LLNL",
+        "ref": "v1.2.0",
+        "repo": "hiop",
+        "type": "github"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1796087880,
+        "narHash": "sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "hiop-src": "hiop-src",
+        "nixpkgs": "nixpkgs"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

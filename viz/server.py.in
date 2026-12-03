@@ -1,59 +1,136 @@
 #!@VENV_PYTHON@
 
-from flask import Flask, jsonify, send_from_directory
-from flask_cors import CORS
-from flask.globals import request
-import duckdb
+import atexit
+import json
 import os
+import sys
+
+from flask import Flask, jsonify, send_from_directory
+from flask.globals import request
+from flask_cors import CORS
+from werkzeug.utils import safe_join
+
+sys.path.insert(0, "@INSTALL_CODE@")
+
+from backend.cache import CaseCache
 
 # TODO: there are probably better ways of doing this, but this works to set a
 #       default for now
 install_root = os.environ.get("EXAGO_VIZ_ROOT", default="@INSTALL_ROOT@")
-data_path = os.environ.get("EXAGO_VIZ_DATA", default=f"{install_root}/data")
+data_path = os.environ.get("EXAGO_VIZ_DATA", default="@INSTALL_DATA@")
+reference_data_path = os.environ.get(
+    "EXAGO_VIZ_REFERENCE_DATA", default="@INSTALL_DATA@"
+)
 assets_path = os.environ.get("EXAGO_VIZ_ASSETS", default=f"{install_root}/assets")
 viz_host = os.environ.get("EXAGO_VIZ_HOST", default="localhost")
 viz_port = os.environ.get("EXAGO_VIZ_PORT", default="8080")
 
 app = Flask(__name__)
 CORS(app)
+sqlchain = None
 
 try:
-    from backend.sqlchain import sqlchain
+    from backend.sqlchain import sqlchain as configured_sqlchain
+    from backend.sqlchain import validate_config
 
-    # TODO: externalize the db setup into a module or something like that,
-    #       and generate the data loaded on the fly at setup. possibly also
-    #       generate it from uploaded csv files using a new endpoint? needs
-    #       further research
-
-    _ = duckdb.sql("INSTALL spatial")
-    _ = duckdb.sql("LOAD spatial")
-    _ = duckdb.sql(
-        f"CREATE TABLE transmission_lines AS SELECT * FROM read_csv('{data_path}/transmission_line.csv')"
-    )
-    _ = duckdb.sql(
-        f"CREATE TABLE buses AS SELECT * FROM read_csv('{data_path}/bus.csv')"
-    )
-    _ = duckdb.sql(
-        f"CREATE TABLE generators AS SELECT * FROM read_csv('{data_path}/generation.csv')"
-    )
-    _ = duckdb.sql(
-        f"CREATE TABLE states AS SELECT * FROM read_csv('{data_path}/us_states.csv')"
-    )
-    _ = duckdb.sql(
-        f"CREATE TABLE counties AS SELECT * FROM read_csv('{data_path}/counties.csv')"
+    validate_config()
+    sqlchain = configured_sqlchain
+except Exception as error:
+    app.logger.warning(
+        "ChatGrid is unavailable (%s). Configure exago/viz/config.py under "
+        "XDG_CONFIG_HOME (default: ~/.config), or set EXAGO_VIZ_CONFIG to a "
+        "configuration file.",
+        error,
     )
 
-    @app.route("/query", methods=["POST"])
-    def post_data():
-        """Perform a query against the database using natural language."""
+case_cache = CaseCache(
+    data_path, reference_data_path, assets_path, chatgrid=sqlchain is not None
+)
+atexit.register(case_cache.close)
 
-        input_text = request.get_json(force=True)["inputText"]
-        output = sqlchain(input_text)
 
-        return jsonify(output)
+def named_case(filename):
+    if not isinstance(filename, str) or not filename.lower().endswith(".json"):
+        raise ValueError("Provide a JSON dataset filename.")
+    path = safe_join(data_path, filename)
+    if path is None:
+        raise ValueError("Choose a dataset inside the visualization data directory.")
+    with open(path) as source:
+        return case_cache.prepare(json.load(source))
 
-except:
-    print("ChatGrid not configured or set up. Disabling support.")
+
+@app.errorhandler(ValueError)
+@app.errorhandler(TypeError)
+@app.errorhandler(KeyError)
+def invalid_case(error):
+    return jsonify(error=f"Could not prepare case: {error}"), 400
+
+
+@app.errorhandler(FileNotFoundError)
+def missing_case(error):
+    return jsonify(error=f"Dataset or reference file not found: {error}"), 404
+
+
+@app.route("/health")
+def health():
+    return jsonify(instance=os.environ.get("EXAGO_VIZ_INSTANCE"), status="running")
+
+
+@app.route("/cases/<path:filename>/prepared")
+def prepared_case(filename):
+    entry = named_case(filename)
+    return app.response_class(
+        entry.response,
+        mimetype="application/json",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.route("/cases/prepare", methods=["POST"])
+def prepare_upload():
+    entry = case_cache.prepare(request.get_json(force=True))
+    return app.response_class(
+        entry.response,
+        mimetype="application/json",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.route("/cache/warm", methods=["POST"])
+def warm_cache():
+    payload = request.get_json(force=True)
+    if not isinstance(payload, dict):
+        raise TypeError("Provide a dataset filename to warm.")
+    entry = named_case(payload.get("filename"))
+    chatgrid = case_cache.chatgrid_status(entry)
+    ready = chatgrid["status"] != "failed"
+    return jsonify(
+        case_id=entry.case_id, ready=ready, map="ready", chatgrid=chatgrid
+    ), 200 if ready else 503
+
+
+@app.route("/query", methods=["POST"])
+def post_data():
+    """Reuse the selected case's database for natural-language questions."""
+    if sqlchain is None:
+        return jsonify(
+            error="ChatGrid is disabled. Configure the visualization's LLM provider."
+        ), 503
+    payload = request.get_json(force=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get("inputText"), str):
+        raise TypeError("Provide inputText with your ChatGrid question.")
+    if "case_id" in payload:
+        entry = case_cache.get(payload["case_id"])
+    elif payload.get("caseData") is not None:
+        entry = case_cache.prepare(payload["caseData"])
+    else:
+        entry = named_case("opflowout.json")
+    if entry.chatgrid_error is not None:
+        return jsonify(
+            error=f"Could not prepare ChatGrid data: {entry.chatgrid_error}"
+        ), 503
+    with entry.query_lock:
+        return jsonify(sqlchain(payload["inputText"], entry.connection))
 
 
 @app.route("/")
@@ -63,11 +140,26 @@ def index():
     return send_from_directory(assets_path, "index.html")
 
 
-@app.route("/data/opflowout.json")
-def serve_opflowout():
-    """Serves the default data file (if provided)"""
+@app.route("/data/<path:filename>")
+def serve_data(filename):
+    """Serve visualization input files from the configured data directory."""
 
-    return send_from_directory(data_path, "opflowout.json")
+    return send_from_directory(data_path, filename, max_age=0)
+
+
+@app.route("/datasets")
+def list_datasets():
+    """List available JSON cases for the visualization selector."""
+    if not os.path.isdir(data_path):
+        return jsonify([])
+    return jsonify(
+        sorted(
+            name
+            for name in os.listdir(data_path)
+            if name.lower().endswith(".json")
+            and os.path.isfile(os.path.join(data_path, name))
+        )
+    )
 
 
 @app.route("/assets/<path:filename>")
@@ -78,5 +170,4 @@ def serve_static(filename):
 
 
 if __name__ == "__main__":
-    # TODO: make this configurable
     app.run(host=viz_host, port=viz_port)

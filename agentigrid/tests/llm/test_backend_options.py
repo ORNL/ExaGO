@@ -36,7 +36,7 @@ class TestConfig:
 
     def test_defaults(self):
         cfg = load_config(None)
-        assert cfg.llm.temperature == 0.3          # unchanged default
+        assert cfg.llm.temperature is None
         assert cfg.llm.reasoning_effort is None
         assert "reasoning_effort" in DEFAULTS["llm"]
 
@@ -51,7 +51,7 @@ class TestConfig:
         p = tmp_path / "c.yaml"
         p.write_text("llm:\n  backend: openai\n  model: m\n")
         cfg = load_config(p)
-        assert cfg.llm.temperature == 0.3 and cfg.llm.reasoning_effort is None
+        assert cfg.llm.temperature is None and cfg.llm.reasoning_effort is None
 
     def test_set_overrides(self):
         cfg = load_config(None, cli_overrides={
