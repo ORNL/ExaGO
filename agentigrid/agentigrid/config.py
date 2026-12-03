@@ -75,6 +75,7 @@ DEFAULTS: dict[str, Any] = {
         "sweep_llm_top_n": 25,
         "sweep_full_table_threshold": 250,
         "contingency_max_count": 500,
+        "contingency_detached_islands": False,
         "benchmark_opflow": False,
         "boundary_initial_mw": 50.0,
         "boundary_max_mw": 2000.0,
@@ -226,6 +227,8 @@ class SearchConfig:
     sweep_llm_top_n: int = 25  # Top-N feasible buses ranked by primary objective in summarized LLM view
     sweep_full_table_threshold: int = 250  # Candidate count above which LLM view switches to summary; 0 = always summarize
     contingency_max_count: int = 500  # Runaway guard: max enumerated contingencies per screen (N-2 blowup protection)
+    # Solve only the main island after an outage; load and generation cut off are reported as lost
+    contingency_detached_islands: bool = False
     # Boundary (hosting-capacity) search — per-candidate bisection on injection magnitude (OPFLOW only)
     boundary_initial_mw: float = 50.0  # Initial probe / exponential-bracketing start (MW)
     boundary_max_mw: float = 2000.0  # Bracketing cap; if still feasible at cap, report >= cap (MW)

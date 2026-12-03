@@ -17,6 +17,7 @@ Covers:
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -726,3 +727,72 @@ class TestDescribeScope:
         from agentigrid.exago_engine.journal import describe_contingency_scope
         text = describe_contingency_scope({"order": 1})
         assert text.startswith("study scope not recorded")
+
+
+@pytest.mark.skipif(not _has_118, reason="ieee_118_bus_v10.m not available")
+class TestDetachedIslands:
+    """contingency_detached_islands: only the main island is solved."""
+
+    def _run(self, tmp_path, enabled):
+        cfg = _make_config(tmp_path)
+        cfg = replace(cfg, search=replace(cfg.search, contingency_detached_islands=enabled))
+        solved = []
+
+        def run_parallel(tasks, max_workers=4, thread_limit=None, on_progress=None):
+            solved.extend(t[0] for t in tasks)
+            return {i: _sim_result() for i in range(len(tasks))}
+
+        with patch("agentigrid.exago_engine.agent_loop.create_backend", return_value=MagicMock()), \
+             patch("agentigrid.exago_engine.agent_loop.SimulationExecutor") as mock_exec_cls:
+            mock_executor = MagicMock()
+            mock_executor.run.return_value = _sim_result()
+            mock_executor.run_parallel.side_effect = run_parallel
+            mock_exec_cls.return_value = mock_executor
+            controller = AgentLoopController(cfg)
+        net = parse_matpower(IEEE118)
+        controller._base_network = net
+        controller._current_network = net
+        with patch("agentigrid.exago_engine.agent_loop.parse_simulation_result_for_app",
+                   return_value=_opflow(feasible=True)):
+            controller._handle_contingency_sweep(1, {
+                "mode": "contingency",
+                "mutation": {"action": "add_load_at_bus", "bus": 77, "Pd": 50.0},
+                "substation_depth": 1, "contingency_order": 2,
+                "feasibility": {"Vmin": 0.9, "Vmax": 1.1},
+            })
+        summaries = controller._journal.entries[-1].explored_variants
+        return summaries, solved, controller._latest_results_text
+
+    @staticmethod
+    def _pair(summaries, a, b):
+        for s in summaries:
+            branches = {
+                frozenset((e["fbus"], e["tbus"]))
+                for e in s["elements"] if e["action"] == "set_branch_status"
+            }
+            if branches == {frozenset(a), frozenset(b)}:
+                return s
+        raise AssertionError(f"pair {a} + {b} not found")
+
+    def test_off_by_default(self, tmp_path):
+        summaries, solved, _ = self._run(tmp_path, enabled=False)
+        assert len(solved) == len(summaries)
+        assert all("detached" not in s for s in summaries)
+
+    def test_detached_bus_is_taken_out_and_reported(self, tmp_path):
+        summaries, solved, text = self._run(tmp_path, enabled=True)
+        s = self._pair(summaries, (68, 81), (81, 80))
+        assert s["passed"]
+        assert s["detached"].startswith("no load or generation: buses [81]")
+        assert "PASSED with load or generation cut off" in text
+        assert any(
+            b.bus_i == 81 and b.type == T.ISOLATED_BUS for n in solved for b in n.buses
+        )
+
+    def test_islanding_is_failed_without_a_solve(self, tmp_path):
+        summaries, solved, text = self._run(tmp_path, enabled=True)
+        s = self._pair(summaries, (75, 76), (76, 77))
+        assert not s["passed"]
+        assert s["status"] == "ISLANDING"
+        assert s["reason"].startswith("uncontrolled islanding: buses [76]")
+        assert len(solved) < len(summaries)
