@@ -4356,8 +4356,10 @@ class AgentLoopController:
         around the element a mutation changes — exactly what a contingency sweep
         with the same mutation would test.
         incident_branches: the branch circuits touching one bus.
+        radial_branches: every branch whose outage alone cuts part of the
+        network off, with what is cut off.
         """
-        _VALID = ("affected_elements", "incident_branches")
+        _VALID = ("affected_elements", "incident_branches", "radial_branches")
         if query_type not in _VALID:
             self._error_feedback = (
                 f"Unknown query_type '{query_type}'. "
@@ -4397,7 +4399,7 @@ class AgentLoopController:
             result_text = contingency.format_affected_elements_view(affected)
             query_desc = f"affected_elements {changed.label()} depth={depth}"
 
-        else:  # incident_branches
+        elif query_type == "incident_branches":
             raw_bus = data.get("bus")
             if raw_bus is None:
                 self._error_feedback = "incident_branches requires a 'bus' field (integer bus number)."
@@ -4415,6 +4417,11 @@ class AgentLoopController:
 
             result_text = topology.format_incident_branches_view(bus, branches)
             query_desc = f"incident_branches bus={bus}"
+
+        elif query_type == "radial_branches":
+            outages = topology.radial_outages(net)
+            result_text = topology.format_radial_outages_view(outages)
+            query_desc = f"radial_branches ({len(outages)} found)"
 
         self._latest_results_text = result_text
         self._print(f"[Iter {iteration}] LLM action: analyze (topology) — {query_desc}")

@@ -259,6 +259,16 @@ REF_BUS = 3
 ISOLATED_BUS = 4
 
 
+def _detached_kind(load_mw: float, has_generation: bool) -> str:
+    if has_generation and load_mw > 0:
+        return "uncontrolled islanding"
+    if load_mw > 0:
+        return "load lost"
+    if has_generation:
+        return "generation lost"
+    return "no load or generation"
+
+
 @dataclass
 class DetachedPart:
     """A part of the network cut off from the main island."""
@@ -269,13 +279,7 @@ class DetachedPart:
 
     @property
     def kind(self) -> str:
-        if self.has_generation and self.load_mw > 0:
-            return "uncontrolled islanding"
-        if self.load_mw > 0:
-            return "load lost"
-        if self.has_generation:
-            return "generation lost"
-        return "no load or generation"
+        return _detached_kind(self.load_mw, self.has_generation)
 
     def describe(self, max_buses: int = 10) -> str:
         shown = ", ".join(str(b) for b in self.buses[:max_buses])
@@ -375,3 +379,156 @@ def take_out_detached(net: MATNetwork, islands: OutageIslands) -> MATNetwork:
         buses.append(bus)
     generators = [replace(g, status=0) if g.bus in out else g for g in net.generators]
     return replace(net, buses=buses, generators=generators)
+
+
+# ---------------------------------------------------------------------------
+# Radial branches
+# ---------------------------------------------------------------------------
+
+@dataclass
+class RadialOutage:
+    """A branch whose outage alone cuts a part off the network.
+
+    The cut-off part is the side with less load (then fewer buses), the
+    same rule ``islands_after_outage`` uses. ``buses`` lists it only when
+    it is small.
+    """
+
+    fbus: int
+    tbus: int
+    n_buses: int
+    load_mw: float
+    n_generators: int
+    buses: list[int]
+
+    @property
+    def kind(self) -> str:
+        return _detached_kind(self.load_mw, self.n_generators > 0)
+
+
+def radial_outages(net: MATNetwork, max_listed: int = 10) -> list[RadialOutage]:
+    """Every in-service branch whose outage splits its island in two.
+
+    These are the bridges of the bus graph, found in one depth-first pass,
+    so the cost grows linearly with network size. A branch with a parallel
+    circuit is never radial.
+    """
+    load = {b.bus_i: b.Pd for b in net.buses}
+    n_gen: dict[int, int] = {}
+    for g in net.generators:
+        if g.status > 0 and g.bus in load:
+            n_gen[g.bus] = n_gen.get(g.bus, 0) + 1
+
+    adj: dict[int, list[tuple[int, int]]] = {b: [] for b in load}
+    edges = []
+    for br in net.branches:
+        if br.status == 0 or br.fbus == br.tbus:
+            continue
+        if br.fbus not in adj or br.tbus not in adj:
+            continue
+        eid = len(edges)
+        edges.append(br)
+        adj[br.fbus].append((br.tbus, eid))
+        adj[br.tbus].append((br.fbus, eid))
+
+    tin: dict[int, int] = {}
+    low: dict[int, int] = {}
+    order: list[int] = []
+    out: list[RadialOutage] = []
+
+    for root in sorted(adj):
+        if root in tin:
+            continue
+        start = len(order)
+        sub_load: dict[int, float] = {}
+        sub_gen: dict[int, int] = {}
+        end: dict[int, int] = {}
+        bridges: list[tuple[int, int]] = []  # (bus below the bridge, edge id)
+
+        def visit(v: int) -> None:
+            tin[v] = low[v] = len(order)
+            order.append(v)
+            sub_load[v] = load[v]
+            sub_gen[v] = n_gen.get(v, 0)
+
+        visit(root)
+        stack = [(root, -1, iter(adj[root]))]
+        while stack:
+            v, via, it = stack[-1]
+            for w, eid in it:
+                if eid == via:
+                    continue
+                if w in tin:
+                    low[v] = min(low[v], tin[w])
+                else:
+                    visit(w)
+                    stack.append((w, eid, iter(adj[w])))
+                    break
+            else:
+                stack.pop()
+                end[v] = len(order)
+                if stack:
+                    u = stack[-1][0]
+                    low[u] = min(low[u], low[v])
+                    sub_load[u] += sub_load[v]
+                    sub_gen[u] += sub_gen[v]
+                    if low[v] > tin[u]:
+                        bridges.append((v, via))
+
+        comp = order[start:]
+        comp_load = sum(load[b] for b in comp)
+        comp_gen = sum(n_gen.get(b, 0) for b in comp)
+        for v, eid in bridges:
+            below = order[tin[v]:end[v]]
+            n_out = len(comp) - len(below)
+            load_out = comp_load - sub_load[v]
+            if (sub_load[v], len(below)) <= (load_out, n_out):
+                part = (len(below), sub_load[v], sub_gen[v], below)
+            else:
+                below_set = set(below)
+                rest = [b for b in comp if b not in below_set]
+                part = (n_out, load_out, comp_gen - sub_gen[v], rest)
+            n, mw, ng, buses = part
+            br = edges[eid]
+            out.append(RadialOutage(
+                br.fbus, br.tbus, n, mw, ng,
+                sorted(buses) if n <= max_listed else [],
+            ))
+    return out
+
+
+_KIND_ORDER = ("uncontrolled islanding", "generation lost", "load lost", "no load or generation")
+
+
+def format_radial_outages_view(outages: list[RadialOutage], max_rows: int = 40) -> str:
+    """Compact text view of radial branches for the LLM, worst kind first."""
+    header = "Topology: radial branches (an outage of one of them alone cuts part of the network off).\n"
+    if not outages:
+        return header + "[No radial branches: every in-service branch has an alternative path.]\n"
+
+    counts = {k: 0 for k in _KIND_ORDER}
+    for o in outages:
+        counts[o.kind] += 1
+    summary = ", ".join(f"{k}: {n}" for k, n in counts.items() if n)
+
+    ranked = sorted(
+        outages,
+        key=lambda o: (_KIND_ORDER.index(o.kind), -o.load_mw, -o.n_buses, o.fbus, o.tbus),
+    )
+    rows = ["fbus | tbus | kind | buses cut off | load cut off (MW) | gens cut off"]
+    for o in ranked[:max_rows]:
+        listed = ",".join(str(b) for b in o.buses) if o.buses else f"{o.n_buses} buses"
+        rows.append(
+            f"{o.fbus} | {o.tbus} | {o.kind} | {listed} | {o.load_mw:.1f} | {o.n_generators}"
+        )
+    more = len(ranked) - max_rows
+    if more > 0:
+        rows.append(f"... {more} more not shown")
+
+    note = (
+        f"[{len(outages)} radial branch(es) — {summary}.\n"
+        " Load lost and uncontrolled islanding follow from topology alone; no solve is needed\n"
+        " to know the outcome. Generation lost leaves the main island solvable but may move\n"
+        " the reference bus.]"
+    )
+    return header + "\n".join(rows) + "\n" + note
