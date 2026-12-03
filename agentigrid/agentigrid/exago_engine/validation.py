@@ -106,6 +106,26 @@ def _validate_branch(
     return branches[idx]
 
 
+def _gen_outage_notes(net: MATNetwork, bus_id: int, gen, index_maps=None) -> list[str]:
+    """Facts worth stating when an in-service generator is taken out."""
+    notes = []
+    if gen.Pmin == gen.Pmax and gen.Pmax > 0:
+        notes.append(
+            f"Generator at bus {bus_id} is must-run (Pmin = Pmax = {gen.Pmax:g} MW)"
+        )
+    bus = _find_bus(net, bus_id, index_maps)
+    others = [
+        g for g in _find_gens_at_bus(net, bus_id, index_maps)
+        if g is not gen and g.status > 0
+    ]
+    if bus is not None and bus.type == 3 and not others:
+        notes.append(
+            f"Bus {bus_id} is the reference bus and loses its last generator in "
+            f"service; another bus takes over as reference"
+        )
+    return notes
+
+
 def validate_command(cmd: ModCommand, net: MATNetwork, index_maps=None) -> ValidationResult:
     """Validate a command against the network.
 
@@ -159,6 +179,15 @@ def validate_command(cmd: ModCommand, net: MATNetwork, index_maps=None) -> Valid
         gen = _validate_gen_at_bus(net, cmd.bus, cmd.gen_id, errors, index_maps)
         if gen is not None and gen.status == 0 and cmd.status == 0:
             warnings.append(f"Generator at bus {cmd.bus} is already offline")
+        elif gen is not None and gen.status > 0 and cmd.status == 1:
+            warnings.append(f"Generator at bus {cmd.bus} is already in service")
+        elif gen is not None and gen.status == 0 and cmd.status == 1:
+            warnings.append(
+                f"Generator at bus {cmd.bus} is offline in the case; switching it on "
+                f"is a commitment decision, not a dispatch change"
+            )
+        elif gen is not None and cmd.status == 0:
+            warnings.extend(_gen_outage_notes(net, cmd.bus, gen, index_maps))
 
     elif isinstance(cmd, SetGenDispatch):
         _validate_bus_exists(net, cmd.bus, errors, index_maps)
@@ -170,6 +199,11 @@ def validate_command(cmd: ModCommand, net: MATNetwork, index_maps=None) -> Valid
                 f"set_gen_dispatch has no effect on the slack bus."
             )
         gen = _validate_gen_at_bus(net, cmd.bus, cmd.gen_id, errors, index_maps)
+        if gen is not None and gen.status == 0:
+            warnings.append(
+                f"Generator at bus {cmd.bus} is out of service; Pg has no effect "
+                f"while it is offline"
+            )
         if gen is not None:
             if cmd.Pg < gen.Pmin or cmd.Pg > gen.Pmax:
                 errors.append(
