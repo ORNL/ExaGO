@@ -141,6 +141,38 @@ class TestValidation:
         assert result.valid
         assert any("already offline" in w for w in result.warnings)
 
+    def test_switching_on_offline_gen_warns(self, net):
+        cmd = SetGenStatus(bus=78, status=1)
+        result = validate_command(cmd, net)
+        assert result.valid
+        assert any("commitment decision" in w for w in result.warnings)
+
+    def test_already_in_service_gen_warns(self, net):
+        result = validate_command(SetGenStatus(bus=49, status=1), net)
+        assert result.valid
+        assert any("already in service" in w for w in result.warnings)
+
+    def test_ordinary_gen_outage_has_no_warning(self, net):
+        result = validate_command(SetGenStatus(bus=49, status=0), net)
+        assert result.valid
+        assert result.warnings == []
+
+    def test_must_run_gen_outage_is_named(self, net):
+        # Bus 65 gen: Pmin = Pmax = 86.5 MW
+        result = validate_command(SetGenStatus(bus=65, status=0), net)
+        assert result.valid
+        assert any("must-run" in w and "86.5" in w for w in result.warnings)
+
+    def test_reference_gen_outage_warns(self, net):
+        result = validate_command(SetGenStatus(bus=189, status=0), net)
+        assert result.valid
+        assert any("reference bus" in w for w in result.warnings)
+
+    def test_dispatch_of_offline_gen_warns(self, net):
+        gen = next(g for g in net.generators if g.bus == 78)
+        result = validate_command(SetGenDispatch(bus=78, Pg=gen.Pmin), net)
+        assert any("out of service" in w for w in result.warnings)
+
     def test_valid_branch(self, net):
         cmd = SetBranchStatus(fbus=2, tbus=1, status=0)
         result = validate_command(cmd, net)
