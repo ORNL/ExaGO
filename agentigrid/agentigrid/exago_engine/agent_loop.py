@@ -53,6 +53,7 @@ from agentigrid.exago_parsers import (
 from agentigrid.exago_parsers.matpower_model import MATNetwork
 from agentigrid.rag import build_query, build_retriever, resolve_query_mode
 from agentigrid.exago_parsers.opflow_results import OPFLOWResult
+from agentigrid.exago_engine import affected_group
 from agentigrid.exago_engine import base_comparison
 from agentigrid.exago_engine import topology
 from agentigrid.exago_engine import contingency
@@ -4330,6 +4331,8 @@ class AgentLoopController:
             return self._handle_scenario_voltage_spread(iteration, data)
         if query_type == "base_comparison":
             return self._handle_base_comparison(iteration, data)
+        if query_type == "affected_group":
+            return self._handle_affected_group(iteration, data)
         if query_type:
             return self._handle_topology_analyze(iteration, data, query_type)
 
@@ -4487,6 +4490,83 @@ class AgentLoopController:
 
         return "analyze", True
 
+    def _latest_scenario_spread(self) -> list[dict] | None:
+        """Per-bus voltage spread for the most recent SOPFLOW iteration, or None."""
+        from agentigrid.exago_parsers import compute_scenario_voltage_spread
+
+        # Most recent simulation iteration's workdir (same exago_command cwd
+        # approach the report's absorption/variability blocks use).
+        cwd = None
+        for e in reversed(self._journal.entries):
+            if e.mode not in ("fresh", "accumulative"):
+                continue
+            cmd = e.exago_command or {}
+            if cmd.get("cwd"):
+                cwd = cmd["cwd"]
+                break
+        if not cwd:
+            return None
+        try:
+            return compute_scenario_voltage_spread(Path(cwd))
+        except Exception:  # noqa: BLE001 — never crash the loop on a bad workdir
+            return None
+
+    def _handle_affected_group(
+        self, iteration: int, data: dict
+    ) -> tuple[str, bool]:
+        """Group of most affected buses for one metric (at least 80% of the worst)."""
+        metric = (data.get("metric") or "").strip().lower()
+        if metric not in affected_group.METRICS:
+            self._error_feedback = (
+                f"affected_group requires 'metric', one of: "
+                f"{', '.join(affected_group.METRICS)}; got {metric!r}."
+            )
+            return "error", True
+
+        net = self._base_network
+        limits = _bus_limits_from_network(net) if net else None
+        areas = {b.bus_i: b.area for b in net.buses} if net else None
+        run = self._latest_opflow
+        label = "latest run"
+
+        if metric == "scenario_spread":
+            if self._config.search.application != "sopflow":
+                self._error_feedback = "metric 'scenario_spread' is only available for SOPFLOW."
+                return "error", True
+            rows = self._latest_scenario_spread()
+            if not rows:
+                self._error_feedback = (
+                    "No per-scenario voltages are available for the current SOPFLOW "
+                    "iteration. Run a SOPFLOW solve first."
+                )
+                return "error", True
+            values = {r["bus"]: r["v_range"] for r in rows}
+            label = f"{rows[0].get('n_scenarios', 0)} scenarios"
+        elif run is None:
+            self._error_feedback = "No simulation results available."
+            return "error", True
+        elif metric == "voltage_change":
+            if self._base_opflow_result is None:
+                self._error_feedback = "Base case results are not available."
+                return "error", True
+            values = affected_group.voltage_change(self._base_opflow_result, run)
+        else:
+            values = affected_group.limit_distance(run, limits)
+
+        result = affected_group.affected_group(metric, values, areas)
+        result_text = affected_group.format_affected_group_view(result, label)
+        query_desc = f"affected_group {metric}: {len(result.group)} bus(es)"
+
+        self._latest_results_text = result_text
+        self._print(f"[Iter {iteration}] LLM action: analyze — {query_desc}")
+        logger.info("Affected group result:\n%s", result_text)
+        self._journal.add_analysis(
+            iteration=iteration,
+            query=query_desc,
+            result_summary=result_text[:200],
+        )
+        return "analyze", True
+
     def _handle_scenario_voltage_spread(
         self, iteration: int, data: dict
     ) -> tuple[str, bool]:
@@ -4498,8 +4578,6 @@ class AgentLoopController:
         LLM/backend call. Fully guarded so a missing/cleaned workdir just yields
         an informative error instead of crashing.
         """
-        from agentigrid.exago_parsers import compute_scenario_voltage_spread
-
         if self._config.search.application != "sopflow":
             self._error_feedback = (
                 "query_type 'scenario_voltage_spread' is only available for the "
@@ -4516,23 +4594,7 @@ class AgentLoopController:
         if k <= 0:
             k = 10
 
-        # Most recent simulation iteration's workdir (same exago_command cwd
-        # approach the report's absorption/variability blocks use).
-        cwd = None
-        for e in reversed(self._journal.entries):
-            if e.mode not in ("fresh", "accumulative"):
-                continue
-            cmd = e.exago_command or {}
-            if cmd.get("cwd"):
-                cwd = cmd["cwd"]
-                break
-
-        spread_rows = None
-        if cwd:
-            try:
-                spread_rows = compute_scenario_voltage_spread(Path(cwd))
-            except Exception:  # noqa: BLE001 — never crash the loop on a bad workdir
-                spread_rows = None
+        spread_rows = self._latest_scenario_spread()
 
         if not spread_rows:
             self._error_feedback = (
