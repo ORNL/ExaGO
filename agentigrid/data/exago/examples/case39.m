@@ -1,1 +1,1 @@
-/home/superwhiskers/documents/ornl/ExaGO-ag/datafiles/case39.m
+../../../../datafiles/case39.m

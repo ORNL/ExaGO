@@ -41,7 +41,7 @@ if(@EXAGO_INSTALL_PYTHON_DEPENDENCIES@)
     list(APPEND requirement_args -r "${requirement}")
   endforeach()
   execute_process(COMMAND "${EXAGO_VENV_STAGE}/bin/python" -m pip install
-                  --ignore-installed ${requirement_args} RESULT_VARIABLE result)
+                  --no-binary=mpi4py --ignore-installed ${requirement_args} RESULT_VARIABLE result)
   if(NOT result EQUAL 0)
     message(FATAL_ERROR "Failed to install @EXAGO_PYTHON_APP@ dependencies")
   endif()

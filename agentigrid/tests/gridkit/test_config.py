@@ -116,6 +116,7 @@ class TestThreads:
 
     def test_run_gets_thread_variables(self, tmp_path, monkeypatch):
         monkeypatch.setenv("OPENBLAS_NUM_THREADS", "16")
+        monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
         fake = tmp_path / "DynamicSimulation"
         fake.write_text("#!/bin/sh\necho threads=$OPENBLAS_NUM_THREADS,$OMP_NUM_THREADS\n")
         fake.chmod(0o755)

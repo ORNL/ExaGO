@@ -1,1 +1,1 @@
-/home/superwhiskers/documents/ornl/ExaGO-ag/datafiles/case_ACTIVSg10k.m
+../../../../datafiles/case_ACTIVSg10k.m

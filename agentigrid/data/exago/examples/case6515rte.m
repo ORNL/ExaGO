@@ -1,1 +1,1 @@
-/home/superwhiskers/documents/ornl/ExaGO-ag/datafiles/case6515rte.m
+../../../../datafiles/case6515rte.m

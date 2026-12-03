@@ -35,6 +35,13 @@
           });
           ipopt = (pkgs.ipopt.override { mumps = mumpsMpi; }).overrideAttrs (prev: {
             buildInputs = (prev.buildInputs or [ ]) ++ [ pkgs.mpi ];
+            postPatch = (prev.postPatch or "") + ''
+              substituteInPlace src/Algorithm/LinearSolvers/IpMumpsSolverInterface.cpp \
+                --replace-fail '      options.GetIntegerValue("mumps_mpi_communicator", mpi_comm, prefix);' \
+                  '      if( !options.GetIntegerValue("mumps_mpi_communicator", mpi_comm, prefix) )
+                         mpi_comm = MPI_Comm_c2f(MPI_COMM_SELF);' \
+                --replace-fail 'MPI_COMM_WORLD is the default.' 'MPI_COMM_SELF is the default.'
+            '';
           });
           hiop = pkgs.stdenv.mkDerivation {
             pname = "hiop";
