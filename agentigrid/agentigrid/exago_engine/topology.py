@@ -179,6 +179,51 @@ def incident_branches(
     return result
 
 
+def nearest_buses(
+    net: MATNetwork,
+    start_buses: list[int] | tuple[int, ...],
+    k: int,
+    include_out_of_service: bool = False,
+) -> dict[int, int]:
+    """The ``k`` buses nearest to ``start_buses`` by hop count.
+
+    Every line and every transformer is one hop; parallel circuits count once.
+    The start buses are not included. If several buses tie at the distance of
+    the k-th bus, all of them are kept, so more than ``k`` buses can be
+    returned. Returns ``{bus: hops}`` ordered by distance, then bus number.
+
+    Raises ValueError for an unknown bus, an empty start list, or k < 1.
+    """
+    if not start_buses:
+        raise ValueError("start_buses must contain at least one bus.")
+    if k < 1:
+        raise ValueError(f"k must be >= 1, got {k}.")
+    bus_set = _build_bus_set(net)
+    for b in start_buses:
+        if b not in bus_set:
+            raise ValueError(f"Bus {b} is not in the network.")
+
+    adj: dict[int, set[int]] = {b: set() for b in bus_set}
+    for br in net.branches:
+        if not include_out_of_service and br.status == 0:
+            continue
+        if br.fbus == br.tbus or br.fbus not in adj or br.tbus not in adj:
+            continue
+        adj[br.fbus].add(br.tbus)
+        adj[br.tbus].add(br.fbus)
+
+    dist = {b: 0 for b in start_buses}
+    frontier = sorted(set(start_buses))
+    ranked: list[tuple[int, int]] = []
+    while frontier and len(ranked) < k:
+        nxt = sorted({nb for b in frontier for nb in adj[b]} - set(dist))
+        for b in nxt:
+            dist[b] = dist[frontier[0]] + 1
+            ranked.append((dist[b], b))
+        frontier = nxt
+    return {b: d for d, b in ranked}
+
+
 # ---------------------------------------------------------------------------
 # Pure view formatters (token-bounded, LLM-facing)
 # ---------------------------------------------------------------------------
