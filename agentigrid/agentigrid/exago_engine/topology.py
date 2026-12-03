@@ -10,7 +10,7 @@ All bus identifiers are external bus numbers (Bus.bus_i == Branch.fbus/tbus).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -211,6 +211,7 @@ def format_incident_branches_view(bus: int, branches: list[Branch]) -> str:
 # ---------------------------------------------------------------------------
 
 REF_BUS = 3
+ISOLATED_BUS = 4
 
 
 @dataclass
@@ -230,6 +231,11 @@ class DetachedPart:
         if self.has_generation:
             return "generation lost"
         return "no load or generation"
+
+    def describe(self, max_buses: int = 10) -> str:
+        shown = ", ".join(str(b) for b in self.buses[:max_buses])
+        more = f", ... ({len(self.buses)} buses)" if len(self.buses) > max_buses else ""
+        return f"{self.kind}: buses [{shown}{more}], {self.load_mw:.1f} MW"
 
 
 @dataclass
@@ -305,3 +311,22 @@ def islands_after_outage(net: MATNetwork) -> OutageIslands:
             new_reference = min(units, key=lambda g: (-g.Pmax, g.bus)).bus
 
     return OutageIslands(main=main, detached=detached, new_reference=new_reference)
+
+
+def take_out_detached(net: MATNetwork, islands: OutageIslands) -> MATNetwork:
+    """Copy of ``net`` in which only the main island is solved.
+
+    Buses of the detached islands become isolated with no load, their
+    generators go out of service, and ``islands.new_reference`` (if set)
+    becomes the reference bus. ``net`` is not changed.
+    """
+    out = {b for part in islands.detached for b in part.buses}
+    buses = []
+    for bus in net.buses:
+        if bus.bus_i in out:
+            bus = replace(bus, type=ISOLATED_BUS, Pd=0.0, Qd=0.0)
+        elif bus.bus_i == islands.new_reference:
+            bus = replace(bus, type=REF_BUS)
+        buses.append(bus)
+    generators = [replace(g, status=0) if g.bus in out else g for g in net.generators]
+    return replace(net, buses=buses, generators=generators)

@@ -133,3 +133,25 @@ class TestACTIVSg200:
         result = islands_after_outage(_out(net, 187, 189))
         assert [(p.buses, p.kind) for p in result.detached] == [([189], "generation lost")]
         assert result.new_reference == 135
+
+
+def test_take_out_detached(ring):
+    from agentigrid.exago_engine.topology import ISOLATED_BUS, take_out_detached
+
+    _out(ring, 1, 2)
+    islands = islands_after_outage(ring)
+    solved = take_out_detached(ring, islands)
+    assert [b.type for b in solved.buses] == [ISOLATED_BUS, 1, 2, 3, 1]
+    assert solved.generators[0].status == 0
+    assert [b.type for b in ring.buses] == [3, 1, 2, 2, 1]
+    assert ring.generators[0].status == 1
+
+
+def test_describe_detached_part():
+    net = _net(
+        [_bus(1, 100.0, btype=3), _bus(2, 30.0)],
+        [_branch(1, 2, status=0)],
+        [_gen(1, 200.0)],
+    )
+    part = islands_after_outage(net).detached[0]
+    assert part.describe() == "load lost: buses [2], 30.0 MW"

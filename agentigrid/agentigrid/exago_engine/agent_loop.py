@@ -3098,6 +3098,9 @@ class AgentLoopController:
         task_idx_for_ctg: list[int] = []  # task index → contingency index
         build_errors: list[str] = []
         skipped: set[int] = set()
+        detached_notes: dict[int, str] = {}
+        islanding: set[int] = set()
+        split_islands = self._config.search.contingency_detached_islands
 
         for idx, ctg in enumerate(contingencies):
             raw_cmds = [vlimits_cmd] + ctg.commands()
@@ -3119,6 +3122,15 @@ class AgentLoopController:
                 build_errors.append(f"{ctg.label()}: {exc}")
                 skipped.add(idx)
                 continue
+            if split_islands:
+                islands = topology.islands_after_outage(modified_net)
+                if islands.detached:
+                    detached_notes[idx] = "; ".join(p.describe() for p in islands.detached)
+                if islands.islanding:
+                    islanding.add(idx)
+                    continue
+                if islands.detached:
+                    modified_net = topology.take_out_detached(modified_net, islands)
             sim_tasks.append(
                 (modified_net, "opflow", -(iteration * 10000 + idx), self._build_extra_args())
             )
@@ -3173,6 +3185,24 @@ class AgentLoopController:
                 })
                 continue
 
+            if idx in islanding:
+                contingency_summaries.append({
+                    "label": ctg.label(),
+                    "order": ctg.order,
+                    "kinds": [e.kind for e in ctg.elements],
+                    "tiers": [e.tier for e in ctg.elements],
+                    "elements": [e.to_command() for e in ctg.elements],
+                    "passed": False,
+                    "voltage_min": 0.0,
+                    "voltage_max": 0.0,
+                    "max_line_loading_pct": 0.0,
+                    "violations": 0,
+                    "status": "ISLANDING",
+                    "reason": detached_notes[idx],
+                    "detached": detached_notes[idx],
+                })
+                continue
+
             sim_result = results_by_ctg.get(idx)
             opflow = None
             if sim_result is not None:
@@ -3200,6 +3230,8 @@ class AgentLoopController:
                 "status": opflow.convergence_status if opflow else "FAILED",
                 "reason": reason,
             })
+            if idx in detached_notes:
+                contingency_summaries[-1]["detached"] = detached_notes[idx]
 
         reference_out = {
             "passed": ref_passed,
@@ -4013,6 +4045,16 @@ class AgentLoopController:
         else:
             header.append("  (none)")
         header.append("")
+
+        cut_off = [s for s in contingency_summaries if s.get("detached") and s["passed"]]
+        if cut_off:
+            header.append(
+                f"PASSED with load or generation cut off ({len(cut_off)}); "
+                "only the main island was solved:"
+            )
+            for s in cut_off:
+                header.append(f"{s['label']:<36} | {s['detached']}")
+            header.append("")
 
         # N-2: which elements the failures come from.
         if order > 1 and failed:
