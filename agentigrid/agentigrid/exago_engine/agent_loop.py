@@ -53,6 +53,7 @@ from agentigrid.exago_parsers import (
 from agentigrid.exago_parsers.matpower_model import MATNetwork
 from agentigrid.rag import build_query, build_retriever, resolve_query_mode
 from agentigrid.exago_parsers.opflow_results import OPFLOWResult
+from agentigrid.exago_engine import base_comparison
 from agentigrid.exago_engine import topology
 from agentigrid.exago_engine import contingency
 from agentigrid.exago_engine import relief as relief_search
@@ -4327,6 +4328,8 @@ class AgentLoopController:
         query_type = (data.get("query_type") or "").strip().lower()
         if query_type == "scenario_voltage_spread":
             return self._handle_scenario_voltage_spread(iteration, data)
+        if query_type == "base_comparison":
+            return self._handle_base_comparison(iteration, data)
         if query_type:
             return self._handle_topology_analyze(iteration, data, query_type)
 
@@ -4345,6 +4348,47 @@ class AgentLoopController:
             result_summary=result_text[:200],
         )
 
+        return "analyze", True
+
+    def _handle_base_comparison(
+        self, iteration: int, data: dict
+    ) -> tuple[str, bool]:
+        """Compare a run with the base case, violation by violation.
+
+        Uses the latest run, or the run of ``"iteration"`` when given.
+        """
+        raw_iter = data.get("iteration")
+        if raw_iter is None:
+            run = self._latest_opflow
+            label = "latest run"
+        else:
+            try:
+                it = int(raw_iter)
+            except (TypeError, ValueError):
+                self._error_feedback = f"'iteration' must be an integer, got {raw_iter!r}."
+                return "error", True
+            run = self._opflow_results_cache.get(it)
+            label = f"iteration {it}"
+            if run is None:
+                self._error_feedback = f"No results stored for iteration {it}."
+                return "error", True
+        if run is None:
+            self._error_feedback = "No simulation results available to compare."
+            return "error", True
+
+        limits = _bus_limits_from_network(self._base_network) if self._base_network else None
+        cmp = base_comparison.compare_with_base(self._base_opflow_result, run, limits)
+        result_text = base_comparison.format_base_comparison_view(cmp, label)
+        query_desc = f"base_comparison {label}: {cmp.verdict}"
+
+        self._latest_results_text = result_text
+        self._print(f"[Iter {iteration}] LLM action: analyze — {query_desc}")
+        logger.info("Base comparison %s result:\n%s", label, result_text)
+        self._journal.add_analysis(
+            iteration=iteration,
+            query=query_desc,
+            result_summary=result_text[:200],
+        )
         return "analyze", True
 
     def _handle_topology_analyze(
