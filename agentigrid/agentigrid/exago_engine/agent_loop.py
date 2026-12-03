@@ -55,6 +55,7 @@ from agentigrid.rag import build_query, build_retriever, resolve_query_mode
 from agentigrid.exago_parsers.opflow_results import OPFLOWResult
 from agentigrid.exago_engine import affected_group
 from agentigrid.exago_engine import base_comparison
+from agentigrid.exago_engine import marginal_cost
 from agentigrid.exago_engine import topology
 from agentigrid.exago_engine import contingency
 from agentigrid.exago_engine import relief as relief_search
@@ -4333,6 +4334,8 @@ class AgentLoopController:
             return self._handle_base_comparison(iteration, data)
         if query_type == "affected_group":
             return self._handle_affected_group(iteration, data)
+        if query_type == "marginal_cost":
+            return self._handle_marginal_cost(iteration, data)
         if query_type:
             return self._handle_topology_analyze(iteration, data, query_type)
 
@@ -4351,6 +4354,35 @@ class AgentLoopController:
             result_summary=result_text[:200],
         )
 
+        return "analyze", True
+
+    def _handle_marginal_cost(
+        self, iteration: int, data: dict
+    ) -> tuple[str, bool]:
+        """Marginal cost of every unit in service, cheapest first.
+
+        Uses the output of the latest run, or the case file when no run exists.
+        """
+        net = self._current_network or self._base_network
+        if net is None:
+            self._error_feedback = "No network loaded; cannot compute marginal costs."
+            return "error", True
+        if self._latest_opflow is not None and self._latest_opflow.generators:
+            generators, label = self._latest_opflow.generators, "latest run"
+        else:
+            generators, label = net.generators, "case file dispatch"
+        units = marginal_cost.unit_costs(generators, net.gencost)
+        result_text = marginal_cost.format_marginal_cost_view(units, label)
+        query_desc = f"marginal_cost ({label}, {len(units)} units)"
+
+        self._latest_results_text = result_text
+        self._print(f"[Iter {iteration}] LLM action: analyze — {query_desc}")
+        logger.info("Marginal cost result:\n%s", result_text)
+        self._journal.add_analysis(
+            iteration=iteration,
+            query=query_desc,
+            result_summary=result_text[:200],
+        )
         return "analyze", True
 
     def _handle_base_comparison(
