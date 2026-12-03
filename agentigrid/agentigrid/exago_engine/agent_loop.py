@@ -55,6 +55,7 @@ from agentigrid.rag import build_query, build_retriever, resolve_query_mode
 from agentigrid.exago_parsers.opflow_results import OPFLOWResult
 from agentigrid.exago_engine import affected_group
 from agentigrid.exago_engine import base_comparison
+from agentigrid.exago_engine import load_power
 from agentigrid.exago_engine import marginal_cost
 from agentigrid.exago_engine import solver_verdict
 from agentigrid.exago_engine import topology
@@ -4339,6 +4340,8 @@ class AgentLoopController:
             return self._handle_marginal_cost(iteration, data)
         if query_type == "solver_verdict":
             return self._handle_solver_verdict(iteration, data)
+        if query_type == "load_power":
+            return self._handle_load_power(iteration, data)
         if query_type:
             return self._handle_topology_analyze(iteration, data, query_type)
 
@@ -4357,6 +4360,39 @@ class AgentLoopController:
             result_summary=result_text[:200],
         )
 
+        return "analyze", True
+
+    def _handle_load_power(
+        self, iteration: int, data: dict
+    ) -> tuple[str, bool]:
+        """P and Q of a load from "S" or "P" with "pf" (and "leading": true for Q < 0)."""
+        net = self._current_network or self._base_network
+        if net is None:
+            self._error_feedback = "No network loaded; cannot compute load power."
+            return "error", True
+        try:
+            values = {k: (None if data.get(k) is None else float(data[k])) for k in ("S", "P", "pf")}
+            lp = load_power.load_power(
+                net, s_mva=values["S"], p_mw=values["P"], pf=values["pf"],
+                leading=bool(data.get("leading", False)),
+            )
+        except (TypeError, ValueError) as exc:
+            self._error_feedback = (
+                f"load_power: {exc}. Give 'S' (MVA) and 'pf', 'P' (MW) and 'pf', "
+                f"or 'P' alone; add \"leading\": true for a capacitive load."
+            )
+            return "error", True
+        result_text = load_power.format_load_power_view(lp)
+        query_desc = f"load_power P={lp.p_mw:.2f} Q={lp.q_mvar:.2f}"
+
+        self._latest_results_text = result_text
+        self._print(f"[Iter {iteration}] LLM action: analyze — {query_desc}")
+        logger.info("Load power result:\n%s", result_text)
+        self._journal.add_analysis(
+            iteration=iteration,
+            query=query_desc,
+            result_summary=result_text[:200],
+        )
         return "analyze", True
 
     def _handle_solver_verdict(
