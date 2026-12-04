@@ -19,7 +19,7 @@ option='-[^[:space:]]+'
 word='[^-[:space:]][^[:space:]]*'
 pattern="git($ws($option|$word))*${ws}commit"
 
-if printf '%s' "$cmd" | grep -qE "$pattern"; then
+if printf '%s' "$cmd" | tr '\n' ' ' | grep -qE "$pattern"; then
   reason="Review/edit this commit message and confirm"
   reason="$reason docs/developer_guidelines.md was checked."
   cat <<EOF
