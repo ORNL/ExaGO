@@ -5,11 +5,11 @@ import tempfile
 from pathlib import Path
 
 
-def stage_viz_input(source, data_dir):
+def stage_viz_input(source, data_dir, *, filename="opflowout.json"):
     """Publish either uploaded JSON or OPFLOW output."""
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
-    destination = data_dir / "opflowout.json"
+    destination = data_dir / filename
 
     # atomically swap out the file
     with tempfile.NamedTemporaryFile(dir=data_dir, delete=False) as temporary:

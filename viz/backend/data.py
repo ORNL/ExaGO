@@ -66,6 +66,7 @@ def network_tables(data, counties, county_index=None):
             "Choose an ExaGO JSON case containing geojsondata and network features."
         )
 
+    schematic = data.get("schematic") is True
     if county_index is None:
         county_index = STRtree(from_wkt(counties["WKT"].to_numpy()))
     rows = {table: [] for table in TABLE_COLUMNS}
@@ -85,7 +86,7 @@ def network_tables(data, counties, county_index=None):
         geometry = shape(feature["geometry"])
         if geometry.geom_type == "Point":
             county, state = None, None
-            matches = county_index.query(geometry, predicate="within")
+            matches = [] if schematic else county_index.query(geometry, predicate="within")
             if len(matches):
                 match = counties.iloc[matches[0]]
                 county, state = match["NAME"], match["states"]

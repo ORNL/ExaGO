@@ -30,6 +30,7 @@ from config_builder import (
     SEARCH_MODES,
 )
 from session_manager import SessionManager
+from visualization import render_visualization, stop_visualization
 from charts import (
     convergence_chart, voltage_range_chart, voltage_profile_chart,
     generator_dispatch_chart, line_loading_chart, multi_objective_trend_chart,
@@ -154,6 +155,7 @@ def start_search(base_case_path, goal, backend, model, temperature,
     manager = st.session_state.session_manager
 
     # Clear previous results
+    stop_visualization()
     st.session_state.iteration_log = []
     st.session_state.current_phase = ""
     st.session_state.current_iteration = 0
@@ -607,6 +609,7 @@ def render_sidebar() -> dict:
                 "Resume Search", disabled=st.session_state.search_running
             ):
                 save_dir = saved_sessions_dir / selected_save
+                stop_visualization()
                 overrides = build_config_overrides(
                     base_case=".",  # will be loaded from session
                     backend=backend,
@@ -1060,6 +1063,7 @@ def render_live_monitor():
 
 def _reset_for_new_search():
     """Reset session state for a new search."""
+    stop_visualization()
     st.session_state.search_finished = False
     st.session_state.search_session = None
     st.session_state.search_error = None
@@ -1075,7 +1079,7 @@ def _reset_for_new_search():
 
 
 def render_results():
-    """Render the full results view with three tabs."""
+    """Render the full results view."""
     session = st.session_state.search_session
     if session is None:
         if st.session_state.search_error:
@@ -1088,8 +1092,8 @@ def render_results():
 
     st.header("✅ Search Complete")
 
-    tab1, tab2, tab3 = st.tabs([
-        "📊 Overview", "🔍 Detailed Results", "📝 Analysis & Report",
+    tab1, tab2, tab3, visualization_tab = st.tabs([
+        "📊 Overview", "🔍 Detailed Results", "📝 Analysis & Report", "Visualization",
     ])
 
     with tab1:
@@ -1100,6 +1104,9 @@ def render_results():
 
     with tab3:
         _render_analysis_tab(session)
+
+    with visualization_tab:
+        render_visualization(session)
 
     # New Search button at the bottom
     st.markdown("---")
