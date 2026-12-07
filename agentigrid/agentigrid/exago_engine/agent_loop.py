@@ -4491,7 +4491,9 @@ class AgentLoopController:
             self._error_feedback = "No simulation results available to compare."
             return "error", True
 
-        limits = _bus_limits_from_network(self._base_network) if self._base_network else None
+        # the limits the study has to meet: the working copy (the same for both runs)
+        limit_net = self._current_network or self._base_network
+        limits = _bus_limits_from_network(limit_net) if limit_net else None
         cmp = base_comparison.compare_with_base(self._base_opflow_result, run, limits)
         result_text = base_comparison.format_base_comparison_view(cmp, label)
         query_desc = f"base_comparison {label}: {cmp.verdict}"
@@ -4635,7 +4637,7 @@ class AgentLoopController:
             )
             return "error", True
 
-        net = self._base_network
+        net = self._current_network or self._base_network
         limits = _bus_limits_from_network(net) if net else None
         areas = {b.bus_i: b.area for b in net.buses} if net else None
         run = self._latest_opflow

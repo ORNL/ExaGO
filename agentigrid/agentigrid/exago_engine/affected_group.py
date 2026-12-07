@@ -2,16 +2,18 @@
 
 A bus is in the group when its metric is at least ``SIMILAR`` times the worst
 value. Metrics are computed for every bus, so the group is never cut short.
+Values of one print step of Vm (0.001 pu) or less are not counted: ExaGO
+prints Vm with three decimals, so such a value can be rounding alone.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+from agentigrid.exago_engine.base_comparison import VOLTAGE_TOL_PU, voltage_excess
 from agentigrid.exago_parsers.opflow_results import OPFLOWResult
 
 SIMILAR = 0.8
-_V_FALLBACK = (0.9, 1.1)
 
 METRICS = {
     "voltage_change": "voltage change from the base case (pu)",
@@ -24,7 +26,7 @@ METRICS = {
 class AffectedGroup:
     metric: str
     group: list[tuple[int, float]]   # (bus, value), worst first
-    n_buses: int                     # buses with a non-zero value
+    n_buses: int                     # buses with a value above VOLTAGE_TOL_PU
     areas: list[int]
 
 
@@ -37,11 +39,10 @@ def voltage_change(base: OPFLOWResult, run: OPFLOWResult) -> dict[int, float]:
 def limit_distance(
     run: OPFLOWResult, bus_limits: dict[int, tuple[float, float]] | None = None,
 ) -> dict[int, float]:
-    """pu outside the voltage band for every bus outside it."""
+    """pu outside the voltage band for every bus outside it (beyond the tolerance)."""
     out = {}
     for b in run.buses:
-        vmin, vmax = (bus_limits or {}).get(b.bus_id, _V_FALLBACK)
-        excess = max(vmin - b.Vm, b.Vm - vmax, 0.0)
+        excess = voltage_excess(b.bus_id, b.Vm, bus_limits)
         if excess > 0:
             out[b.bus_id] = excess
     return out
@@ -51,7 +52,7 @@ def affected_group(
     metric: str, values: dict[int, float], areas: dict[int, int] | None = None,
 ) -> AffectedGroup:
     """Buses whose value is at least ``SIMILAR`` of the worst, worst first."""
-    nonzero = {b: v for b, v in values.items() if v > 0}
+    nonzero = {b: v for b, v in values.items() if v > VOLTAGE_TOL_PU + 1e-9}
     if not nonzero:
         return AffectedGroup(metric, [], 0, [])
     worst = max(nonzero.values())
@@ -68,13 +69,13 @@ def format_affected_group_view(result: AffectedGroup, label: str, max_rows: int 
     title = METRICS.get(result.metric, result.metric)
     lines = [f"Most affected buses ({label}), metric: {title}."]
     if not result.group:
-        lines.append("[No bus is affected by this metric.]")
+        lines.append(f"[No bus is above {VOLTAGE_TOL_PU} pu by this metric.]")
         return "\n".join(lines) + "\n"
 
     worst = result.group[0][1]
     lines.append(
         f"Group: {len(result.group)} bus(es) at or above {SIMILAR:.0%} of the worst "
-        f"({worst:.4f}), out of {result.n_buses} with a non-zero value."
+        f"({worst:.4f}), out of {result.n_buses} above {VOLTAGE_TOL_PU} pu."
     )
     lines.append("bus | value | share of worst")
     for bus, v in result.group[:max_rows]:

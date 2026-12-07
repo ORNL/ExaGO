@@ -96,10 +96,16 @@ def test_base_without_solution_is_not_assessed(base):
     assert compare_with_base(None, base, LIMITS).verdict == "not assessed"
 
 
-def test_run_without_solution_fails(base):
+def test_run_without_solution_is_not_a_project_failure(base):
     cmp = compare_with_base(base, _result({1: 1.0}, [], detail="infeasible"), LIMITS)
-    assert cmp.verdict == "fails"
+    assert cmp.verdict == "no solution"
     assert not cmp.compared
+    assert any("solver_verdict" in n for n in cmp.notes)
+
+
+def test_excess_within_tolerance_is_not_a_violation():
+    res = _result({1: 1.0505, 2: 1.052, 3: 0.9492}, [(1, 2, 1.0005), (2, 3, 1.003)])
+    assert set(violations(res, LIMITS)) == {("bus", "2"), ("branch", "2-3")}
 
 
 def test_marginal_runs_are_noted(base):
@@ -147,3 +153,55 @@ class TestHandler:
         kind, _ = c._handle_analyze(4, {"query_type": "base_comparison", "iteration": 9})
         assert kind == "error"
         assert "iteration 9" in c._error_feedback
+
+
+def test_working_copy_limits_are_used(tmp_path, base):
+    # The request narrowed the band to 0.97-1.03; bus 6 at 1.04 now violates it.
+    from types import SimpleNamespace
+    c = TestHandler()._controller(tmp_path, base, _result({1: 1.0, 2: 1.0, 5: 0.94, 6: 1.04}, [(1, 2, 1.05)]))
+    c._current_network = SimpleNamespace(buses=[
+        SimpleNamespace(bus_i=b, Vmin=0.97, Vmax=1.03) for b in (1, 2, 5, 6)
+    ])
+    c._handle_analyze(4, {"query_type": "base_comparison"})
+    assert "bus 6: 1.0400 pu" in c._latest_results_text
+
+
+def _with_load(res: OPFLOWResult, pd: dict[int, float], pd_loss=None, pslack=None):
+    for b in res.buses:
+        b.Pd = pd.get(b.bus_id, 0.0)
+        b.Pd_loss = (pd_loss or {}).get(b.bus_id, 0.0)
+        b.Pslack = (pslack or {}).get(b.bus_id, 0.0)
+    return res
+
+
+def test_load_of_a_bus_left_out_of_the_run_is_not_served(base):
+    _with_load(base, {2: 40.0, 6: 25.0})
+    run = _with_load(_result({1: 1.0, 2: 1.0, 5: 0.94}, [(1, 2, 1.05)]), {2: 40.0})
+    cmp = compare_with_base(base, run, LIMITS)
+    assert cmp.verdict == "fails"
+    assert cmp.not_served == [(6, 25.0)]
+    assert "Load not served (25.0 MW), buses: 1" in format_base_comparison_view(cmp, "run")
+
+
+def test_load_shed_by_the_solver_is_not_served(base):
+    _with_load(base, {2: 40.0}, pd_loss={2: 5.0})
+    run = _with_load(_result({1: 1.0, 2: 1.0, 5: 0.94, 6: 1.0}, [(1, 2, 1.05)]),
+                     {2: 40.0}, pd_loss={2: 12.0})
+    cmp = compare_with_base(base, run, LIMITS)
+    assert cmp.not_served == [(2, pytest.approx(7.0))]   # shed already in the base is not counted
+
+
+def test_power_imbalance_fails_the_run(base):
+    run = _with_load(_result({1: 1.0, 2: 1.0, 5: 0.94, 6: 1.0}, [(1, 2, 1.05)]), {}, pslack={6: 3.0})
+    cmp = compare_with_base(base, run, LIMITS)
+    assert cmp.verdict == "fails"
+    assert any("Power imbalance" in n for n in cmp.notes)
+    _with_load(base, {}, pslack={6: 3.0})          # the same imbalance in the base case
+    assert compare_with_base(base, run, LIMITS).verdict == "passes"
+
+
+def test_zero_limit_means_the_exago_default():
+    # Vmin = 0 in the case: ExaGO reads it as 0.9
+    found = violations(_result({1: 0.85, 2: 1.0}, []), {1: (0.0, 1.05), 2: (0.95, 0.0)})
+    assert set(found) == {("bus", "1")}
+    assert found[("bus", "1")].excess == pytest.approx(0.05)
