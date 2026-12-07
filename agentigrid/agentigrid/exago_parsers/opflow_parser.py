@@ -151,6 +151,8 @@ def parse_opflow_output(
     ipopt_exit_status = m.group(1).strip() if m else ""
     exits = _EXIT_RE.findall(stdout)
     last_exit_status = exits[-1].strip() if exits else ""
+    counts = _ITERATIONS_RE.findall(stdout)
+    last_num_iterations = int(counts[-1]) if counts else num_iterations
     solver_error = next((s for s in _SOLVER_ERROR_MARKERS if s in stdout), "")
     converged = "Optimal Solution Found" in ipopt_exit_status or "Solved To Acceptable Level" in ipopt_exit_status
 
@@ -330,6 +332,7 @@ def parse_opflow_output(
         ipopt_exit_status=ipopt_exit_status,
         feasibility_detail=feasibility_detail,
         last_exit_status=last_exit_status,
+        last_num_iterations=last_num_iterations,
         solver_error=solver_error,
     )
 

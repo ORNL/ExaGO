@@ -4372,9 +4372,13 @@ class AgentLoopController:
             return "error", True
         try:
             values = {k: (None if data.get(k) is None else float(data[k])) for k in ("S", "P", "pf")}
+            leading = data.get("leading", False)
+            if isinstance(leading, str) and leading.strip().lower() in ("true", "false"):
+                leading = leading.strip().lower() == "true"
+            if not isinstance(leading, bool):
+                raise ValueError(f"'leading' must be true or false, got {leading!r}")
             lp = load_power.load_power(
-                net, s_mva=values["S"], p_mw=values["P"], pf=values["pf"],
-                leading=bool(data.get("leading", False)),
+                net, s_mva=values["S"], p_mw=values["P"], pf=values["pf"], leading=leading,
             )
         except (TypeError, ValueError) as exc:
             self._error_feedback = (
@@ -4414,7 +4418,10 @@ class AgentLoopController:
             return "error", True
 
         net = self._current_network or self._base_network
-        priced = net is None or any(any(c != 0 for c in gc.coeffs) for gc in net.gencost)
+        priced = net is None or any(
+            g.status > 0 and any(c != 0 for c in gc.coeffs)
+            for g, gc in zip(net.generators, net.gencost)
+        )
         v = solver_verdict.solver_verdict(run, priced=priced)
         result_text = solver_verdict.format_solver_verdict_view(v, label)
         query_desc = f"solver_verdict {label}: {v.verdict}"
