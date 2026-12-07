@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server is unavailable. The journal records the RAG settings and corpus hash (`rag_config`) and
   each retrieval (`rag_log`). Corpus tools are in `agentigrid/rag/tools/`; `agentigrid/rag/corpus/`
   is a small demo corpus. See `agentigrid/docs/RAG_USAGE.md`.
+- New analysis queries for the ExaGO agent loop: `radial_branches`, `reference_check`,
+  `base_comparison`, `affected_group`, `marginal_cost`, `solver_verdict` and `load_power`, and
+  contingency scopes by nearest buses. Optional `search.contingency_detached_islands` (default
+  off) solves only the main island when an outage splits the network. The system prompt lists
+  the new queries.
+- Fix: all gencost coefficients are read (linear and cubic cost curves were read wrongly), and each
+  generator is matched to its own cost row as ExaGO prints them.
 
 ## [2.1]
 
