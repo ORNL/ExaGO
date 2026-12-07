@@ -45,7 +45,7 @@ def test_ties_are_ranked_by_bus_number():
 def test_no_affected_bus():
     g = affected_group("limit_distance", {1: 0.0})
     assert g.group == []
-    assert "No bus is affected" in format_affected_group_view(g, "latest run")
+    assert "No bus is above 0.001 pu" in format_affected_group_view(g, "latest run")
 
 
 def test_areas_of_the_group():
@@ -113,3 +113,17 @@ class TestHandler:
         kind, _ = c._handle_analyze(2, {"query_type": "affected_group", "metric": "speed"})
         assert kind == "error"
         assert "voltage_change" in c._error_feedback
+
+
+def test_limit_distance_tolerance():
+    run = _result({1: 1.0505, 2: 1.06})
+    limits = {1: (0.95, 1.05), 2: (0.95, 1.05)}
+    assert limit_distance(run, limits) == pytest.approx({2: 0.01})
+
+
+def test_changes_within_one_print_step_are_not_counted():
+    # Vm is printed with three decimals: 0.001 pu can be rounding alone
+    g = affected_group("voltage_change", {1: 0.0004, 2: 0.001, 3: 0.0009})
+    assert g.group == [] and g.n_buses == 0
+    g = affected_group("voltage_change", {1: 0.001, 2: 0.004, 3: 0.0035})
+    assert g.group == [(2, 0.004), (3, 0.0035)] and g.n_buses == 2
