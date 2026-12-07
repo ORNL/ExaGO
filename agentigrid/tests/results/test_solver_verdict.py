@@ -90,3 +90,37 @@ def test_query(stdout):
     assert ctrl._latest_results_text.startswith("Solver verdict (latest run): NOT FOUND.")
     kind, _ = ctrl._handle_analyze(1, {"query_type": "solver_verdict", "iteration": 4})
     assert kind == "error"
+
+
+def test_iteration_count_of_the_last_solve(stdout):
+    # a DCOPF start of 5 iterations, then an ACOPF that hits the limit of 200
+    first = stdout.replace("Number of Iterations....: 23", "Number of Iterations....: 5")
+    second = _exit(
+        stdout.replace("Number of Iterations....: 23", "Number of Iterations....: 200"),
+        "Maximum Number of Iterations Exceeded.",
+    )
+    r = parse_opflow_output(first + "\n" + second)
+    assert r.num_iterations == 5                    # first solve, as before
+    assert r.last_num_iterations == 200
+    assert solver_verdict(r).reason == "feasible solution not found after 200 iterations"
+
+
+def test_cost_of_a_generator_out_of_service_does_not_price_the_case(stdout):
+    from tests.grid_files.test_gencost import _net
+
+    net = _net([[0.0, 0.0, 0.0], [0.0, 25.0, 0.0]])
+    net.generators[1].status = 0            # the only priced unit is offline
+    ctrl = AgentLoopController.__new__(AgentLoopController)
+    ctrl._config = MagicMock()
+    ctrl._base_network = net
+    ctrl._current_network = net
+    out = _exit(stdout, "Optimal Solution Found.")
+    ctrl._latest_opflow = parse_opflow_output(out)
+    ctrl._latest_opflow.objective_value = 0.0
+    ctrl._opflow_results_cache = {}
+    ctrl._latest_results_text = None
+    ctrl._error_feedback = None
+    ctrl._journal = MagicMock()
+    ctrl._print = lambda *a, **k: None
+    ctrl._handle_analyze(1, {"query_type": "solver_verdict"})
+    assert "UNDETERMINED" not in ctrl._latest_results_text

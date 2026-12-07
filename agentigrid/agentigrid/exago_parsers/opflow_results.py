@@ -96,10 +96,12 @@ class OPFLOWResult:
     ipopt_exit_status: str = ""
     feasibility_detail: str = ""
 
-    # Last EXIT message (a log can hold more than one solve, e.g. a DCOPF start
-    # and then the ACOPF) and the first error marker found in the output.
+    # Last EXIT message and iteration count (a log can hold more than one solve,
+    # e.g. a DCOPF start and then the ACOPF) and the first error marker found in
+    # the output.
     # Used only by the solver verdict; the fields above are unchanged.
     last_exit_status: str = ""
+    last_num_iterations: int = 0
     solver_error: str = ""
 
     def compute_generation_cost(self, gencost: list) -> float:

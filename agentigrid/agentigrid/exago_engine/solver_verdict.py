@@ -47,7 +47,8 @@ def solver_verdict(result: OPFLOWResult, priced: bool = True) -> SolverVerdict:
     if any(s in exit_message for s in _ITERATION_LIMIT):
         return SolverVerdict(
             "not found",
-            f"feasible solution not found after {result.num_iterations} iterations",
+            f"feasible solution not found after "
+            f"{result.last_num_iterations or result.num_iterations} iterations",
             exit_message)
     if any(s in exit_message for s in _LOCALLY_INFEASIBLE):
         return SolverVerdict("infeasible", "the solver reports local infeasibility", exit_message)

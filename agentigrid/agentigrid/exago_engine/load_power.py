@@ -27,8 +27,8 @@ class LoadPower:
 
 def system_power_factor(net: MATNetwork) -> float:
     """Power factor of the total load of the case (1.0 for no load)."""
-    p = sum(b.Pd for b in net.buses)
-    q = sum(b.Qd for b in net.buses)
+    p = sum(b.Pd for b in net.buses if b.type != 4)   # ExaGO leaves out isolated buses
+    q = sum(b.Qd for b in net.buses if b.type != 4)
     s = math.hypot(p, q)
     return p / s if s > 0 else 1.0
 
@@ -36,12 +36,19 @@ def system_power_factor(net: MATNetwork) -> float:
 def load_power(net: MATNetwork, *, s_mva: float | None = None, p_mw: float | None = None,
                pf: float | None = None, leading: bool = False) -> LoadPower:
     """P and Q from (S, pf), (P, pf) or P alone (average system power factor)."""
+    if s_mva is not None and p_mw is not None:
+        raise ValueError("give 'S' or 'P', not both")
+    for name, value in (("S", s_mva), ("P", p_mw)):
+        if value is not None and value <= 0:
+            raise ValueError(f"'{name}' must be > 0, got {value}")
     note = ""
     if pf is None:
         if p_mw is None:
             raise ValueError("give 'pf' with 'S', or at least 'P'")
+        if leading:
+            raise ValueError("give 'pf' with 'leading'")
         pf = system_power_factor(net)
-        q_sign = 1.0 if sum(b.Qd for b in net.buses) >= 0 else -1.0
+        q_sign = 1.0 if sum(b.Qd for b in net.buses if b.type != 4) >= 0 else -1.0
         note = f"average system power factor {pf:.3f} used (assumption)"
     else:
         if not 0 < pf <= 1:
@@ -56,7 +63,12 @@ def load_power(net: MATNetwork, *, s_mva: float | None = None, p_mw: float | Non
 
 
 def format_load_power_view(lp: LoadPower) -> str:
-    kind = "lagging, consumes Q" if lp.q_mvar > 0 else ("leading, supplies Q" if lp.q_mvar < 0 else "unity")
+    if lp.q_mvar > 0:
+        kind = "lagging, consumes Q"
+    elif lp.q_mvar < 0:
+        kind = "leading, supplies Q"
+    else:
+        kind = "unity"
     lines = [f"Load power: P = {lp.p_mw:.2f} MW, Q = {lp.q_mvar:.2f} Mvar, "
              f"S = {lp.s_mva:.2f} MVA, power factor {lp.pf:.3f} ({kind})."]
     if lp.note:
