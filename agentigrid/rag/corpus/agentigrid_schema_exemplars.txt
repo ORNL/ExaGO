@@ -62,9 +62,46 @@ Correct response (JSON): {"action": "modify", "mode": "accumulative", "descripti
 Request: Scale all loads by 1.05 and set the voltage band on every bus to 0.96-1.04 pu in one step.
 Correct response (JSON): {"action": "modify", "mode": "fresh", "description": "Loads x1.05 with 0.96-1.04 pu band", "reasoning": "Several commands go in one commands list, applied in order.", "commands": [{"action": "scale_all_loads", "factor": 1.05}, {"action": "set_all_bus_vlimits", "Vmin": 0.96, "Vmax": 1.04}]}
 
-[source: schema exemplar | generated from AgentiGrid's command set | structure-validated | apps: opflow, scopflow, pflow]
-Request: List the 3 buses nearest to bus 49 before deciding.
-Correct response (JSON): {"action": "analyze", "query_type": "nearest_neighbors", "bus": 49, "k": 3, "reasoning": "Topology questions use a structured query_type, not free text."}
+[source: schema exemplar | generated from AgentiGrid's command set | validated: query run on held-out case118 | apps: opflow, scopflow, pflow]
+Request: Which branches touch bus 49?
+Correct response (JSON): {"action": "analyze", "query_type": "incident_branches", "bus": 49, "reasoning": "Topology questions use a structured query_type, not free text."}
+
+[source: schema exemplar | generated from AgentiGrid's command set | validated: query run on held-out case118 | apps: opflow, scopflow, pflow]
+Request: Which elements would a contingency screen test around a new 50 MW load at bus 49?
+Correct response (JSON): {"action": "analyze", "query_type": "affected_elements", "mutation": {"action": "add_load_at_bus", "bus": 49, "Pd": 50.0}, "reasoning": "affected_elements lists the elements near the changed one, by tier."}
+Note: mutation is the command whose changed element is the centre of the search; substation_depth is optional.
+
+[source: schema exemplar | generated from AgentiGrid's command set | validated: query run on held-out case118 | apps: opflow, scopflow, pflow]
+Request: Which single branch outages would cut part of the network off?
+Correct response (JSON): {"action": "analyze", "query_type": "radial_branches", "reasoning": "radial_branches lists every branch whose outage alone splits the network."}
+
+[source: schema exemplar | generated from AgentiGrid's command set | validated: query run on held-out case118 | apps: opflow, scopflow, pflow]
+Request: Does every island have exactly one reference bus with a generator in service?
+Correct response (JSON): {"action": "analyze", "query_type": "reference_check", "reasoning": "reference_check lists the reference buses of each island."}
+
+[source: schema exemplar | generated from AgentiGrid's command set | validated: query run on held-out case118 | apps: opflow, scopflow, pflow]
+Request: A new load is given as 50 MVA at power factor 0.9 lagging. What are P and Q?
+Correct response (JSON): {"action": "analyze", "query_type": "load_power", "S": 50.0, "pf": 0.9, "reasoning": "load_power turns MVA or MW and a power factor into P and Q."}
+Note: Give "S" (MVA) or "P" (MW), not both, with "pf"; add "leading": true when the load supplies reactive power (Q < 0).
+
+[source: schema exemplar | generated from AgentiGrid's command set | structure-validated (query and fields accepted; needs a solve to run) | apps: opflow, scopflow, pflow]
+Request: Are there new or worse violations compared with the base case?
+Correct response (JSON): {"action": "analyze", "query_type": "base_comparison", "reasoning": "base_comparison compares the latest solve with the base case."}
+Note: Optional "iteration": compare that iteration's solve instead of the latest.
+
+[source: schema exemplar | generated from AgentiGrid's command set | structure-validated (query and fields accepted; needs a solve to run) | apps: opflow, scopflow, pflow]
+Request: Did the last solve give a usable answer?
+Correct response (JSON): {"action": "analyze", "query_type": "solver_verdict", "reasoning": "solver_verdict reads the solver status, not just the objective."}
+Note: Optional "iteration".
+
+[source: schema exemplar | generated from AgentiGrid's command set | validated: query run on held-out case118 | apps: opflow, scopflow, pflow]
+Request: What is the marginal cost of each generator at its current output?
+Correct response (JSON): {"action": "analyze", "query_type": "marginal_cost", "reasoning": "marginal_cost uses each unit's own cost curve."}
+
+[source: schema exemplar | generated from AgentiGrid's command set | structure-validated (query and fields accepted; needs a solve to run) | apps: opflow, scopflow, pflow]
+Request: Which buses had the largest voltage change?
+Correct response (JSON): {"action": "analyze", "query_type": "affected_group", "metric": "voltage_change", "reasoning": "affected_group returns the group of most affected buses for one metric."}
+Note: metric is one of voltage_change, limit_distance, scenario_spread.
 
 [source: schema exemplar | generated from AgentiGrid's command set | structure-validated | apps: opflow, scopflow, pflow]
 Request: The target is met; stop and report.

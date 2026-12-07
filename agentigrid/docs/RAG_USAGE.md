@@ -43,7 +43,7 @@ Retrieved references are preceded by one caution line: they come from other netw
 
 ## The bundled corpus is a demo
 
-`rag/corpus/` (frozen hash `da4b77a5…`, see `corpus_manifest.json`) is a small **demo and test corpus**. It was built from small networks (case9mod, case118, ACTIVSg500) and exists so a fresh checkout can check that retrieval works end to end. It is not an experiment corpus:
+`rag/corpus/` (frozen hash `a0181a35…`, see `corpus_manifest.json`) is a small **demo and test corpus**. It was built from small networks (case9mod, case118, ACTIVSg500) and exists so a fresh checkout can check that retrieval works end to end. It is not an experiment corpus:
 
 - its worked examples come from networks of 500 buses or fewer, so they say little about large networks;
 - any experiment that evaluates on case9mod, case118 or ACTIVSg500 would retrieve worked answers for its own test network (leakage).

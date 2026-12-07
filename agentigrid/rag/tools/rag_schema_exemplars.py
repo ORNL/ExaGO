@@ -11,7 +11,10 @@ Every exemplar is CERTIFIED by AgentiGrid's own code before it is written:
   1. the top-level action is one the agent loop dispatches;
   2. every nested command passes `parse_command` (the loop's parser);
   3. where a held-out reference case can host it, the commands pass the
-     validator and are applied by `apply_modifications` with nothing skipped.
+     validator and are applied by `apply_modifications` with nothing skipped;
+  4. an "analyze" example is run through the agent loop's own analyze handler
+     on the reference case: an unknown query_type or a bad field is refused
+     there, so the corpus cannot teach a query the agent does not have.
 Exemplars that cannot be applied to a held-out case (e.g. phase-shifter commands,
 since no held-out case has a phase shifter) are labelled "schema-validated only".
 
@@ -137,10 +140,50 @@ EXEMPLARS: list[dict] = [
                   "reasoning": "Several commands go in one commands list, applied in order.",
                   "commands": [{"action": "scale_all_loads", "factor": 1.05},
                                {"action": "set_all_bus_vlimits", "Vmin": 0.96, "Vmax": 1.04}]}},
-    {"request": "List the 3 buses nearest to bus 49 before deciding.",
+    {"request": "Which branches touch bus 49?",
      "apps": ["opflow", "scopflow", "pflow"],
-     "response": {"action": "analyze", "query_type": "nearest_neighbors", "bus": 49, "k": 3,
+     "response": {"action": "analyze", "query_type": "incident_branches", "bus": 49,
                   "reasoning": "Topology questions use a structured query_type, not free text."}},
+    {"request": "Which elements would a contingency screen test around a new 50 MW load at bus 49?",
+     "apps": ["opflow", "scopflow", "pflow"],
+     "response": {"action": "analyze", "query_type": "affected_elements",
+                  "mutation": {"action": "add_load_at_bus", "bus": 49, "Pd": 50.0},
+                  "reasoning": "affected_elements lists the elements near the changed one, by tier."},
+     "note": "mutation is the command whose changed element is the centre of the search; "
+             "substation_depth is optional."},
+    {"request": "Which single branch outages would cut part of the network off?",
+     "apps": ["opflow", "scopflow", "pflow"],
+     "response": {"action": "analyze", "query_type": "radial_branches",
+                  "reasoning": "radial_branches lists every branch whose outage alone splits the network."}},
+    {"request": "Does every island have exactly one reference bus with a generator in service?",
+     "apps": ["opflow", "scopflow", "pflow"],
+     "response": {"action": "analyze", "query_type": "reference_check",
+                  "reasoning": "reference_check lists the reference buses of each island."}},
+    {"request": "A new load is given as 50 MVA at power factor 0.9 lagging. What are P and Q?",
+     "apps": ["opflow", "scopflow", "pflow"],
+     "response": {"action": "analyze", "query_type": "load_power", "S": 50.0, "pf": 0.9,
+                  "reasoning": "load_power turns MVA or MW and a power factor into P and Q."},
+     "note": "Give \"S\" (MVA) or \"P\" (MW), not both, with \"pf\"; add \"leading\": true when "
+             "the load supplies reactive power (Q < 0)."},
+    {"request": "Are there new or worse violations compared with the base case?",
+     "apps": ["opflow", "scopflow", "pflow"],
+     "response": {"action": "analyze", "query_type": "base_comparison",
+                  "reasoning": "base_comparison compares the latest solve with the base case."},
+     "note": "Optional \"iteration\": compare that iteration's solve instead of the latest."},
+    {"request": "Did the last solve give a usable answer?",
+     "apps": ["opflow", "scopflow", "pflow"],
+     "response": {"action": "analyze", "query_type": "solver_verdict",
+                  "reasoning": "solver_verdict reads the solver status, not just the objective."},
+     "note": "Optional \"iteration\"."},
+    {"request": "What is the marginal cost of each generator at its current output?",
+     "apps": ["opflow", "scopflow", "pflow"],
+     "response": {"action": "analyze", "query_type": "marginal_cost",
+                  "reasoning": "marginal_cost uses each unit's own cost curve."}},
+    {"request": "Which buses had the largest voltage change?",
+     "apps": ["opflow", "scopflow", "pflow"],
+     "response": {"action": "analyze", "query_type": "affected_group", "metric": "voltage_change",
+                  "reasoning": "affected_group returns the group of most affected buses for one metric."},
+     "note": "metric is one of voltage_change, limit_distance, scenario_spread."},
     {"request": "The target is met; stop and report.",
      "apps": ["opflow", "scopflow", "pflow"],
      "response": {"action": "complete",
@@ -167,6 +210,8 @@ def certify(ex: dict, ref_net) -> str:
     if action != "modify":
         if raws:
             raise ValueError(f"{action!r} must not carry commands")
+        if action == "analyze":
+            return certify_analyze(resp, ref_net)
         return "structure-validated"
     if not raws:
         raise ValueError("modify with no commands")
@@ -181,6 +226,37 @@ def certify(ex: dict, ref_net) -> str:
         reasons = reasons.split(".")[0][:90]
         return f"schema-validated only (not applicable to reference case: {reasons})"
     return "validated: parsed and applied on held-out case118"
+
+
+# Analyze errors that mean "the query and its fields are valid, but it needs data
+# that only exists during a run"; any other error rejects the example.
+_NEEDS_RUN_DATA = ("No simulation results available.", "No network loaded")
+
+
+def certify_analyze(resp: dict, ref_net) -> str:
+    """Run an analyze example through the agent loop's own handler.
+
+    Raises ValueError if the agent would refuse it (unknown query_type, bad or
+    missing field)."""
+    from unittest.mock import MagicMock
+    from agentigrid.exago_engine.agent_loop import AgentLoopController
+
+    ctrl = AgentLoopController.__new__(AgentLoopController)   # no backend, no solver
+    ctrl._config = MagicMock()
+    ctrl._base_network = ctrl._current_network = ref_net
+    ctrl._latest_opflow = None
+    ctrl._latest_results_text = None
+    ctrl._error_feedback = None
+    ctrl._journal = MagicMock()
+    ctrl._print = lambda *a, **k: None
+    query = {k: v for k, v in resp.items() if k not in ("action", "reasoning")}
+    kind, _ok = ctrl._handle_analyze(0, query)
+    if kind == "analyze":
+        return "validated: query run on held-out case118"
+    feedback = ctrl._error_feedback or ""
+    if feedback.startswith(_NEEDS_RUN_DATA):
+        return "structure-validated (query and fields accepted; needs a solve to run)"
+    raise ValueError(f"the agent refuses this analyze query: {feedback}")
 
 
 def render(ex: dict, label: str) -> str:
