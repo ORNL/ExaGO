@@ -506,26 +506,25 @@ def radial_outages(net: MATNetwork, max_listed: int = 10) -> list[RadialOutage]:
         comp_load = sum(load[b] for b in comp)
         comp_gen = sum(n_gen.get(b, 0) for b in comp)
         for v, eid in bridges:
-            below = order[tin[v]:end[v]]
-            n_out = len(comp) - len(below)
+            # the buses below the bridge are order[tin[v]:end[v]]; lists are built
+            # only when they are shown, so long radial feeders stay linear
+            n_in = end[v] - tin[v]
+            n_out = len(comp) - n_in
             load_out = comp_load - sub_load[v]
             gen_in, gen_out = sub_gen[v], comp_gen - sub_gen[v]
             if (gen_in > 0) != (gen_out > 0):
                 cut_below = gen_in == 0
             else:
-                cut_below = (sub_load[v], len(below)) <= (load_out, n_out)
+                cut_below = (sub_load[v], n_in) <= (load_out, n_out)
             if cut_below:
-                part = (len(below), sub_load[v], sub_gen[v], below)
+                n, mw, ng = n_in, sub_load[v], gen_in
+                buses = order[tin[v]:end[v]] if n <= max_listed else []
             else:
-                below_set = set(below)
-                rest = [b for b in comp if b not in below_set]
-                part = (n_out, load_out, comp_gen - sub_gen[v], rest)
-            n, mw, ng, buses = part
+                n, mw, ng = n_out, load_out, gen_out
+                buses = (order[start:tin[v]] + order[end[v]:end[root]]
+                         if n <= max_listed else [])
             br = edges[eid]
-            out.append(RadialOutage(
-                br.fbus, br.tbus, n, mw, ng,
-                sorted(buses) if n <= max_listed else [],
-            ))
+            out.append(RadialOutage(br.fbus, br.tbus, n, mw, ng, sorted(buses)))
     return out
 
 
