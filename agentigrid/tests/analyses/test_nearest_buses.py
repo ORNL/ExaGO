@@ -76,3 +76,10 @@ def test_invalid_input(start, k):
 def test_ieee118_bus_77():
     net = parse_matpower(IEEE118)
     assert nearest_buses(net, [77], 3) == {69: 1, 75: 1, 76: 1, 78: 1, 80: 1, 82: 1}
+
+
+def test_isolated_bus_is_not_a_neighbour():
+    # Bus 2 is isolated in the case (type 4): ExaGO leaves it and its branches out.
+    net = _net([1, 2, 3, 4], [(1, 2), (1, 3), (3, 4)])
+    net.buses[1].type = 4
+    assert nearest_buses(net, [1], 2) == {3: 1, 4: 2}

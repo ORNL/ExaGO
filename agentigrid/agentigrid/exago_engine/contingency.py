@@ -412,11 +412,15 @@ def find_nearest_elements(
     def tier(bus: int) -> int:
         return hops.get(bus, 0)
 
+    # ExaGO switches off every branch at an isolated bus (type 4)
+    isolated = {b.bus_i for b in net.buses if b.type == topology.ISOLATED_BUS}
     branches = []
     for br in net.branches:
         if br.status == 0 or br.fbus == br.tbus:
             continue
         if br.fbus not in hops and br.tbus not in hops:
+            continue
+        if br.fbus in isolated or br.tbus in isolated:
             continue
         ends = [tier(b) for b in (br.fbus, br.tbus) if b in hops or b in start]
         entry = {

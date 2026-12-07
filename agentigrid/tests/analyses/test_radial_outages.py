@@ -162,3 +162,38 @@ def test_radial_branches_query(tmp_path):
     kind, ok = controller._handle_topology_analyze(1, {}, "radial_branches")
     assert (kind, ok) == ("analyze", True)
     assert controller._latest_results_text.startswith("Topology: radial branches")
+
+
+def test_cut_off_side_has_no_generation():
+    # The part beyond 3-4 has more load than the part with the generators,
+    # but it is the part that is lost.
+    net = MATNetwork(
+        casename="test", version="2", baseMVA=100.0,
+        buses=[_bus(1, 0.0, 3), _bus(2, 20.0), _bus(3), _bus(4, 30.0)],
+        generators=[_gen(1), _gen(3)],
+        branches=[_branch(1, 2), _branch(2, 3), _branch(3, 4)],
+        gencost=[], header_comments="",
+    )
+    found = _by_pair(radial_outages(net))
+    assert found[_p(3, 4)].buses == [4]
+    assert found[_p(3, 4)].kind == "load lost"
+
+
+def test_synchronous_condenser_is_not_generation():
+    # Bus 4 has a synchronous condenser (Pmax 0): its side is still the lost one.
+    net = MATNetwork(
+        casename="test", version="2", baseMVA=100.0,
+        buses=[_bus(1, 0.0, 3), _bus(2, 20.0), _bus(3), _bus(4, 30.0, 2)],
+        generators=[_gen(1), _gen(3), _gen(4, 0.0)],
+        branches=[_branch(1, 2), _branch(2, 3), _branch(3, 4)],
+        gencost=[], header_comments="",
+    )
+    found = _by_pair(radial_outages(net))
+    assert found[_p(3, 4)].buses == [4]
+    assert found[_p(3, 4)].kind == "load lost"
+    assert found[_p(3, 4)].n_generators == 0
+
+def test_branch_to_isolated_bus_is_not_radial(feeder):
+    feeder.buses.append(_bus(9, 5.0, 4))
+    feeder.branches.append(_branch(5, 9))
+    assert _p(5, 9) not in _by_pair(radial_outages(feeder))

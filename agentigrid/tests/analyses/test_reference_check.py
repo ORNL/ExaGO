@@ -119,3 +119,10 @@ def test_reference_check_query(tmp_path):
     kind, ok = controller._handle_topology_analyze(1, {}, "reference_check")
     assert (kind, ok) == ("analyze", True)
     assert controller._latest_results_text.startswith("Topology: reference buses per island")
+
+
+def test_isolated_buses_are_left_out(two_areas):
+    two_areas.buses[2].type = 4           # bus 3 isolated: area 4-5 no longer reached
+    islands = reference_check(two_areas)
+    assert [i.buses for i in islands] == [[1, 2], [4, 5]]
+    assert islands[1].problem == "no reference bus"

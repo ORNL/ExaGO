@@ -188,7 +188,7 @@ def nearest_buses(
     """The ``k`` buses nearest to ``start_buses`` by hop count.
 
     Every line and every transformer is one hop; parallel circuits count once.
-    The start buses are not included. If several buses tie at the distance of
+    Isolated buses (type 4) are never neighbours. The start buses are not included. If several buses tie at the distance of
     the k-th bus, all of them are kept, so more than ``k`` buses can be
     returned. Returns ``{bus: hops}`` ordered by distance, then bus number.
 
@@ -203,7 +203,11 @@ def nearest_buses(
         if b not in bus_set:
             raise ValueError(f"Bus {b} is not in the network.")
 
-    adj: dict[int, set[int]] = {b: set() for b in bus_set}
+    # isolated buses (type 4) are left out, as ExaGO leaves them out
+    adj: dict[int, set[int]] = {
+        b.bus_i: set() for b in net.buses
+        if b.type != ISOLATED_BUS or b.bus_i in start_buses
+    }
     for br in net.branches:
         if not include_out_of_service and br.status == 0:
             continue
@@ -255,6 +259,7 @@ def format_incident_branches_view(bus: int, branches: list[Branch]) -> str:
 # Islands after an outage
 # ---------------------------------------------------------------------------
 
+PQ_BUS = 1
 REF_BUS = 3
 ISOLATED_BUS = 4
 
@@ -291,8 +296,8 @@ class DetachedPart:
 class OutageIslands:
     """Islands of a network after an outage.
 
-    ``main`` is the island with the most load (then the most buses). Every
-    other island is in ``detached``. ``new_reference`` is set when the main
+    ``main`` is the island with a generator in service that can supply active
+    power (Pmax > 0) and the most load (then the most buses). Every other island is in ``detached``. ``new_reference`` is set when the main
     island has no reference bus with a generator in service: it is the bus of
     the largest generator in service in the main island (by Pmax, then the
     lowest bus number).
@@ -309,8 +314,12 @@ class OutageIslands:
 
 
 def _island_groups(net: MATNetwork) -> list[list[int]]:
-    """Buses grouped by in-service branches, each group sorted, ordered by first bus."""
-    parent: dict[int, int] = {b.bus_i: b.bus_i for b in net.buses}
+    """Buses grouped by in-service branches, each group sorted, ordered by first bus.
+
+    Isolated buses (type 4) are left out: ExaGO skips them and switches off
+    the branches connected to them.
+    """
+    parent: dict[int, int] = {b.bus_i: b.bus_i for b in net.buses if b.type != ISOLATED_BUS}
 
     def find(x: int) -> int:
         while parent[x] != x:
@@ -338,22 +347,28 @@ def islands_after_outage(net: MATNetwork) -> OutageIslands:
     outaged branches or generators).
     """
     groups = {bs[0]: bs for bs in _island_groups(net)}
-    parent = {b.bus_i for b in net.buses}
+    parent = {b for bs in groups.values() for b in bs}
 
     load = {b.bus_i: b.Pd for b in net.buses}
     in_service = [g for g in net.generators if g.status > 0 and g.bus in parent]
     gen_buses = {g.bus for g in in_service}
+    # buses that can supply active power: a unit with Pmax <= 0 (a synchronous
+    # condenser) cannot keep an island energised
+    supply_buses = {g.bus for g in in_service if g.Pmax > 0}
 
     def island_load(buses: list[int]) -> float:
         return sum(load[b] for b in buses)
 
-    main = max(groups.values(), key=lambda bs: (island_load(bs), len(bs)))
+    # An island without generation cannot stay energised, so it is never the main
+    # island while another island has a generator in service.
+    powered = [bs for bs in groups.values() if any(b in supply_buses for b in bs)]
+    main = max(powered or list(groups.values()), key=lambda bs: (island_load(bs), len(bs)))
     main_set = set(main)
     detached = [
         DetachedPart(
             buses=bs,
             load_mw=island_load(bs),
-            has_generation=any(b in gen_buses for b in bs),
+            has_generation=any(b in supply_buses for b in bs),
         )
         for bs in groups.values()
         if bs is not main
@@ -374,7 +389,8 @@ def take_out_detached(net: MATNetwork, islands: OutageIslands) -> MATNetwork:
 
     Buses of the detached islands become isolated with no load, their
     generators go out of service, and ``islands.new_reference`` (if set)
-    becomes the reference bus. ``net`` is not changed.
+    becomes the reference bus while the old one becomes a PQ bus. ``net``
+    is not changed.
     """
     out = {b for part in islands.detached for b in part.buses}
     buses = []
@@ -383,6 +399,9 @@ def take_out_detached(net: MATNetwork, islands: OutageIslands) -> MATNetwork:
             bus = replace(bus, type=ISOLATED_BUS, Pd=0.0, Qd=0.0)
         elif bus.bus_i == islands.new_reference:
             bus = replace(bus, type=REF_BUS)
+        elif islands.new_reference is not None and bus.type == REF_BUS:
+            # the old reference has no generator in service left
+            bus = replace(bus, type=PQ_BUS)
         buses.append(bus)
     generators = [replace(g, status=0) if g.bus in out else g for g in net.generators]
     return replace(net, buses=buses, generators=generators)
@@ -396,9 +415,10 @@ def take_out_detached(net: MATNetwork, islands: OutageIslands) -> MATNetwork:
 class RadialOutage:
     """A branch whose outage alone cuts a part off the network.
 
-    The cut-off part is the side with less load (then fewer buses), the
-    same rule ``islands_after_outage`` uses. ``buses`` lists it only when
-    it is small.
+    The cut-off part is the side without generation, or else the side with
+    less load (then fewer buses): the same rule ``islands_after_outage``
+    uses. Generation means units in service with Pmax > 0; ``n_generators``
+    counts them. ``buses`` lists it only when it is small.
     """
 
     fbus: int
@@ -420,10 +440,10 @@ def radial_outages(net: MATNetwork, max_listed: int = 10) -> list[RadialOutage]:
     so the cost grows linearly with network size. A branch with a parallel
     circuit is never radial.
     """
-    load = {b.bus_i: b.Pd for b in net.buses}
+    load = {b.bus_i: b.Pd for b in net.buses if b.type != ISOLATED_BUS}
     n_gen: dict[int, int] = {}
     for g in net.generators:
-        if g.status > 0 and g.bus in load:
+        if g.status > 0 and g.Pmax > 0 and g.bus in load:   # units that supply P
             n_gen[g.bus] = n_gen.get(g.bus, 0) + 1
 
     adj: dict[int, list[tuple[int, int]]] = {b: [] for b in load}
@@ -489,7 +509,12 @@ def radial_outages(net: MATNetwork, max_listed: int = 10) -> list[RadialOutage]:
             below = order[tin[v]:end[v]]
             n_out = len(comp) - len(below)
             load_out = comp_load - sub_load[v]
-            if (sub_load[v], len(below)) <= (load_out, n_out):
+            gen_in, gen_out = sub_gen[v], comp_gen - sub_gen[v]
+            if (gen_in > 0) != (gen_out > 0):
+                cut_below = gen_in == 0
+            else:
+                cut_below = (sub_load[v], len(below)) <= (load_out, n_out)
+            if cut_below:
                 part = (len(below), sub_load[v], sub_gen[v], below)
             else:
                 below_set = set(below)
@@ -568,7 +593,7 @@ class IslandReference:
 def reference_check(net: MATNetwork) -> list[IslandReference]:
     """Reference buses (type 3) in every island of in-service branches.
 
-    Islands made only of isolated buses (type 4) are left out. Bus types are
+    Isolated buses (type 4) are left out, as in ExaGO. Bus types are
     read, never changed.
     """
     types = {b.bus_i: b.type for b in net.buses}
@@ -576,8 +601,6 @@ def reference_check(net: MATNetwork) -> list[IslandReference]:
     gen_buses = {g.bus for g in net.generators if g.status > 0}
     out = []
     for buses in _island_groups(net):
-        if all(types[b] == ISOLATED_BUS for b in buses):
-            continue
         refs = [b for b in buses if types[b] == REF_BUS]
         out.append(IslandReference(
             buses=buses,
