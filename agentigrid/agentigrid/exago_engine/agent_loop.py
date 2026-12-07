@@ -4362,6 +4362,39 @@ class AgentLoopController:
 
         return "analyze", True
 
+    def _finish_analysis(
+        self, iteration: int, query_desc: str, result_text: str
+    ) -> tuple[str, bool]:
+        """Store, print, log and journal the result of a structured analyze query."""
+        self._latest_results_text = result_text
+        self._print(f"[Iter {iteration}] LLM action: analyze — {query_desc}")
+        logger.info("Analyze %s result:\n%s", query_desc, result_text)
+        self._journal.add_analysis(
+            iteration=iteration,
+            query=query_desc,
+            result_summary=result_text[:200],
+        )
+        return "analyze", True
+
+    def _run_for_analysis(self, data: dict) -> tuple[Optional[OPFLOWResult], str]:
+        """The latest run, or the run of ``"iteration"``, with its label.
+
+        Returns (None, error message) when there is no such run.
+        """
+        raw_iter = data.get("iteration")
+        if raw_iter is None:
+            if self._latest_opflow is None:
+                return None, "No simulation results available."
+            return self._latest_opflow, "latest run"
+        try:
+            it = int(raw_iter)
+        except (TypeError, ValueError):
+            return None, f"'iteration' must be an integer, got {raw_iter!r}."
+        run = self._opflow_results_cache.get(it)
+        if run is None:
+            return None, f"No results stored for iteration {it}."
+        return run, f"iteration {it}"
+
     def _handle_load_power(
         self, iteration: int, data: dict
     ) -> tuple[str, bool]:
@@ -4389,32 +4422,15 @@ class AgentLoopController:
         result_text = load_power.format_load_power_view(lp)
         query_desc = f"load_power P={lp.p_mw:.2f} Q={lp.q_mvar:.2f}"
 
-        self._latest_results_text = result_text
-        self._print(f"[Iter {iteration}] LLM action: analyze — {query_desc}")
-        logger.info("Load power result:\n%s", result_text)
-        self._journal.add_analysis(
-            iteration=iteration,
-            query=query_desc,
-            result_summary=result_text[:200],
-        )
-        return "analyze", True
+        return self._finish_analysis(iteration, query_desc, result_text)
 
     def _handle_solver_verdict(
         self, iteration: int, data: dict
     ) -> tuple[str, bool]:
         """Verdict on the latest run (or ``"iteration"``) from its last exit message."""
-        raw_iter = data.get("iteration")
-        if raw_iter is None:
-            run, label = self._latest_opflow, "latest run"
-        else:
-            try:
-                it = int(raw_iter)
-            except (TypeError, ValueError):
-                self._error_feedback = f"'iteration' must be an integer, got {raw_iter!r}."
-                return "error", True
-            run, label = self._opflow_results_cache.get(it), f"iteration {it}"
+        run, label = self._run_for_analysis(data)
         if run is None:
-            self._error_feedback = f"No simulation results available for the {label}."
+            self._error_feedback = label
             return "error", True
 
         net = self._current_network or self._base_network
@@ -4426,15 +4442,7 @@ class AgentLoopController:
         result_text = solver_verdict.format_solver_verdict_view(v, label)
         query_desc = f"solver_verdict {label}: {v.verdict}"
 
-        self._latest_results_text = result_text
-        self._print(f"[Iter {iteration}] LLM action: analyze — {query_desc}")
-        logger.info("Solver verdict result:\n%s", result_text)
-        self._journal.add_analysis(
-            iteration=iteration,
-            query=query_desc,
-            result_summary=result_text[:200],
-        )
-        return "analyze", True
+        return self._finish_analysis(iteration, query_desc, result_text)
 
     def _handle_marginal_cost(
         self, iteration: int, data: dict
@@ -4455,15 +4463,7 @@ class AgentLoopController:
         result_text = marginal_cost.format_marginal_cost_view(units, label)
         query_desc = f"marginal_cost ({label}, {len(units)} units)"
 
-        self._latest_results_text = result_text
-        self._print(f"[Iter {iteration}] LLM action: analyze — {query_desc}")
-        logger.info("Marginal cost result:\n%s", result_text)
-        self._journal.add_analysis(
-            iteration=iteration,
-            query=query_desc,
-            result_summary=result_text[:200],
-        )
-        return "analyze", True
+        return self._finish_analysis(iteration, query_desc, result_text)
 
     def _handle_base_comparison(
         self, iteration: int, data: dict
@@ -4472,23 +4472,9 @@ class AgentLoopController:
 
         Uses the latest run, or the run of ``"iteration"`` when given.
         """
-        raw_iter = data.get("iteration")
-        if raw_iter is None:
-            run = self._latest_opflow
-            label = "latest run"
-        else:
-            try:
-                it = int(raw_iter)
-            except (TypeError, ValueError):
-                self._error_feedback = f"'iteration' must be an integer, got {raw_iter!r}."
-                return "error", True
-            run = self._opflow_results_cache.get(it)
-            label = f"iteration {it}"
-            if run is None:
-                self._error_feedback = f"No results stored for iteration {it}."
-                return "error", True
+        run, label = self._run_for_analysis(data)
         if run is None:
-            self._error_feedback = "No simulation results available to compare."
+            self._error_feedback = label
             return "error", True
 
         # the limits the study has to meet: the working copy (the same for both runs)
@@ -4498,15 +4484,7 @@ class AgentLoopController:
         result_text = base_comparison.format_base_comparison_view(cmp, label)
         query_desc = f"base_comparison {label}: {cmp.verdict}"
 
-        self._latest_results_text = result_text
-        self._print(f"[Iter {iteration}] LLM action: analyze — {query_desc}")
-        logger.info("Base comparison %s result:\n%s", label, result_text)
-        self._journal.add_analysis(
-            iteration=iteration,
-            query=query_desc,
-            result_summary=result_text[:200],
-        )
-        return "analyze", True
+        return self._finish_analysis(iteration, query_desc, result_text)
 
     def _handle_topology_analyze(
         self, iteration: int, data: dict, query_type: str
@@ -4671,15 +4649,7 @@ class AgentLoopController:
         result_text = affected_group.format_affected_group_view(result, label)
         query_desc = f"affected_group {metric}: {len(result.group)} bus(es)"
 
-        self._latest_results_text = result_text
-        self._print(f"[Iter {iteration}] LLM action: analyze — {query_desc}")
-        logger.info("Affected group result:\n%s", result_text)
-        self._journal.add_analysis(
-            iteration=iteration,
-            query=query_desc,
-            result_summary=result_text[:200],
-        )
-        return "analyze", True
+        return self._finish_analysis(iteration, query_desc, result_text)
 
     def _handle_scenario_voltage_spread(
         self, iteration: int, data: dict

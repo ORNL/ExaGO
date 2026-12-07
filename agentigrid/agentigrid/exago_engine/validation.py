@@ -121,7 +121,9 @@ def _gen_outage_notes(net: MATNetwork, bus_id: int, gen, index_maps=None) -> lis
     if bus is not None and bus.type == 3 and not others:
         notes.append(
             f"Bus {bus_id} is the reference bus and loses its last generator in "
-            f"service; another bus takes over as reference"
+            f"service; ExaGO then treats it as a PQ bus and, unless another "
+            f"reference bus has a generator in service, uses the first PV bus "
+            f"with a generator in service as reference"
         )
     return notes
 

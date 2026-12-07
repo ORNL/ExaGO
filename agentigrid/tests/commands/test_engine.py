@@ -166,7 +166,7 @@ class TestValidation:
     def test_reference_gen_outage_warns(self, net):
         result = validate_command(SetGenStatus(bus=189, status=0), net)
         assert result.valid
-        assert any("reference bus" in w for w in result.warnings)
+        assert any("reference bus" in w and "first PV bus" in w for w in result.warnings)
 
     def test_dispatch_of_offline_gen_warns(self, net):
         gen = next(g for g in net.generators if g.bus == 78)
