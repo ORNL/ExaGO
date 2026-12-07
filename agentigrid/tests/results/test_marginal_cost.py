@@ -8,6 +8,7 @@ import pytest
 
 from agentigrid.exago_engine.agent_loop import AgentLoopController
 from agentigrid.exago_engine.marginal_cost import (
+    case_rows,
     format_marginal_cost_view,
     marginal_cost,
     unit_costs,
@@ -75,3 +76,27 @@ def test_query_without_a_run_uses_the_case_file():
     ctrl = _controller(_net([[0.0, 20.0, 0.0]]))
     ctrl._handle_analyze(1, {"query_type": "marginal_cost"})
     assert "(case file dispatch)" in ctrl._latest_results_text
+
+
+def _gen(bus, pg=50.0, status=1):
+    return Generator(bus, pg, 0, 50, -50, 1.0, 100.0, status, 100.0, 0.0)
+
+
+def test_case_rows_follow_exago_output_order():
+    # case rows: bus 3, bus 1, bus 5 (isolated, not printed), bus 3
+    case = [_gen(3), _gen(1), _gen(5), _gen(3)]
+    printed = [_gen(1), _gen(3), _gen(3)]          # ExaGO: bus by bus, isolated left out
+    assert case_rows(printed, case) == [1, 0, 3]
+
+
+def test_units_get_their_own_cost_when_the_output_is_reordered():
+    case = [_gen(3), _gen(1)]
+    costs = [_poly(0.0, 30.0, 0.0), _poly(0.0, 10.0, 0.0)]
+    printed = [_gen(1, 60.0), _gen(3, 40.0)]
+    units = unit_costs(printed, costs, case)
+    assert [(u.bus, u.marginal) for u in units] == [(1, 10.0), (3, 30.0)]
+
+
+def test_unit_at_a_limit_within_the_print_resolution():
+    g = Generator(1, 57.12, 0, 50, -50, 1.0, 57.13, 1, 57.13, 10.0)   # Pmax 57.125 printed
+    assert unit_costs([g], [_poly(0.0, 15.0, 0.0)])[0].at_limit == "Pmax"

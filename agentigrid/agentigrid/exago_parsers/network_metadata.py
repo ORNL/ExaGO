@@ -29,10 +29,37 @@ def _gencost_tuple(coeffs: list[float]) -> tuple[float, ...]:
 
     MATPOWER lists ncost coefficients from the highest power down to c0, so a
     shorter list is padded with leading zeros to at least (c2, c1, c0); a
-    cubic (ncost = 4) keeps its c3 term.
+    cubic (ncost = 4) keeps a non-zero c3 term. A zero c3 is dropped, so the
+    same curve gives the same tuple whatever its ncost.
     """
     values = [float(c) for c in coeffs]
+    while len(values) > 3 and values[0] == 0.0:
+        values.pop(0)
     return tuple([0.0] * (3 - len(values)) + values)
+
+
+def _exago_cost_warnings(net: MATNetwork) -> list[str]:
+    """How ExaGO's reader differs from the cost rows of the case.
+
+    ExaGO reads only polynomial curves (model 2) up to quadratic: with
+    ncost = 4 it skips c3, and it reads every row with the largest ncost of
+    the file, so a shorter row is misread.
+    """
+    rows = [gc for g, gc in zip(net.generators, net.gencost) if g.status == 1]
+    out = []
+    n_cubic = sum(1 for gc in rows if gc.model == 2 and len(gc.coeffs) >= 4 and gc.coeffs[0] != 0)
+    if n_cubic:
+        out.append(f"WARNING: {n_cubic} online generator(s) have a non-zero c3. ExaGO reads "
+                   "cost curves up to quadratic and drops c3, so its objective and "
+                   "dispatch do not include it.")
+    ncosts = sorted({gc.ncost for gc in net.gencost[:len(net.generators)] if gc.model == 2})
+    if len(ncosts) > 1:
+        out.append(f"WARNING: cost rows have different ncost {ncosts}. ExaGO reads every "
+                   f"row as ncost {ncosts[-1]}, so the shorter rows are misread.")
+    if any(gc.model != 2 for gc in rows):
+        out.append("WARNING: some online generators have a piecewise linear cost (model 1). "
+                   "ExaGO reads only polynomial costs (model 2) and reports an input error.")
+    return out
 
 
 def _format_coeffs(coeffs: tuple[float, ...]) -> str:
@@ -174,5 +201,6 @@ def network_metadata(net: MATNetwork) -> str:
                     f"    {_format_coeffs(slope + (0.0,)).rsplit(', ', 1)[0]}: "
                     f"{count} generator(s)"
                 )
+    lines.extend(_exago_cost_warnings(net))
 
     return "\n".join(lines)

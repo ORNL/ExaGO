@@ -11,7 +11,9 @@ from dataclasses import dataclass
 
 from agentigrid.exago_parsers.matpower_model import GenCost
 
-_AT_LIMIT_MW = 1e-3
+# ExaGO prints Pg, Pmin and Pmax with two decimals, so a unit at a limit can
+# differ from it by up to 0.01 MW in the output.
+_AT_LIMIT_MW = 0.015
 
 
 @dataclass
@@ -45,17 +47,41 @@ def marginal_cost(cost: GenCost, pg: float) -> float | None:
     return None
 
 
-def unit_costs(generators, gencost: list[GenCost]) -> list[UnitCost]:
+def case_rows(generators, case_generators) -> list[int | None]:
+    """Row in the case generator table of every generator in ``generators``.
+
+    ExaGO prints generators bus by bus (in the order of the bus table) and
+    leaves out those at isolated buses, so the OPFLOW output does not follow
+    the case order. At one bus the order is the case order, so the k-th
+    generator printed at a bus is the k-th generator of the case at that bus.
+    """
+    rows_at_bus: dict[int, list[int]] = {}
+    for i, g in enumerate(case_generators):
+        rows_at_bus.setdefault(g.bus, []).append(i)
+    taken: dict[int, int] = {}
+    out: list[int | None] = []
+    for g in generators:
+        k = taken.get(g.bus, 0)
+        taken[g.bus] = k + 1
+        rows = rows_at_bus.get(g.bus, [])
+        out.append(rows[k] if k < len(rows) else None)
+    return out
+
+
+def unit_costs(generators, gencost: list[GenCost], case_generators=None) -> list[UnitCost]:
     """Units in service, cheapest marginal cost first.
 
-    ``generators`` follow the case order (MATNetwork or OPFLOW result), so
-    row i of ``gencost`` belongs to generator i.
+    Row i of ``gencost`` belongs to generator i of the case. Pass the case
+    generators as ``case_generators`` when ``generators`` come from an OPFLOW
+    output, so that each unit gets its own cost row.
     """
+    rows = (case_rows(generators, case_generators) if case_generators is not None
+            else list(range(len(generators))))
     out = []
-    for i, g in enumerate(generators):
+    for g, i in zip(generators, rows):
         if g.status <= 0:
             continue
-        m = marginal_cost(gencost[i], g.Pg) if i < len(gencost) else None
+        m = marginal_cost(gencost[i], g.Pg) if i is not None and i < len(gencost) else None
         out.append(UnitCost(g.bus, g.Pg, g.Pmin, g.Pmax, m))
     return sorted(out, key=lambda u: (u.marginal is None, u.marginal or 0.0, u.bus))
 
