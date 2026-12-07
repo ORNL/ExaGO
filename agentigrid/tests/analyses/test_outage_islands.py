@@ -155,3 +155,49 @@ def test_describe_detached_part():
     )
     part = islands_after_outage(net).detached[0]
     assert part.describe() == "load lost: buses [2], 30.0 MW"
+
+
+def test_island_without_generation_is_never_main():
+    # Generators on buses 1 and 3 with 20 MW of load; the outage of 3-4 cuts off
+    # bus 4 with 30 MW. Bus 4 has more load but cannot stay energised.
+    buses = [_bus(1, btype=3), _bus(2, 20.0), _bus(3, btype=2), _bus(4, 30.0)]
+    branches = [_branch(1, 2), _branch(2, 3), _branch(3, 4, status=0)]
+    result = islands_after_outage(_net(buses, branches, [_gen(1, 100.0), _gen(3, 100.0)]))
+    assert result.main == [1, 2, 3]
+    assert [(p.buses, p.kind) for p in result.detached] == [([4], "load lost")]
+    assert result.new_reference is None
+
+
+def test_island_with_only_a_synchronous_condenser_is_not_powered():
+    # Bus 4 (30 MW) keeps only a synchronous condenser (Pmax 0): it cannot
+    # supply its load, so it is cut off and the reference stays at bus 1.
+    buses = [_bus(1, btype=3), _bus(2, 20.0), _bus(3), _bus(4, 30.0, btype=2)]
+    branches = [_branch(1, 2), _branch(2, 3), _branch(3, 4, status=0)]
+    result = islands_after_outage(_net(buses, branches, [_gen(1, 100.0), _gen(4, 0.0)]))
+    assert result.main == [1, 2, 3]
+    assert [(p.buses, p.kind) for p in result.detached] == [([4], "load lost")]
+    assert result.new_reference is None
+
+def test_bus_isolated_before_the_outage_is_not_cut_off(ring):
+    # Bus 9 is isolated in the case (type 4): ExaGO skips it, and it is not
+    # something the outage cut off.
+    ring.buses.append(_bus(9, 5.0, btype=4))
+    ring.branches.append(_branch(9, 5))
+    result = islands_after_outage(_out(ring, 3, 4))
+    assert result.detached == []
+    assert 9 not in result.main
+
+
+def test_old_reference_becomes_pq_in_the_working_copy(ring):
+    # The generator at reference bus 1 is lost, bus 1 stays in the main island.
+    from agentigrid.exago_engine.topology import (
+        PQ_BUS, REF_BUS, reference_check, take_out_detached,
+    )
+    ring.generators[0].status = 0
+    islands = islands_after_outage(ring)
+    assert islands.new_reference == 4
+    solved = take_out_detached(ring, islands)
+    types = {b.bus_i: b.type for b in solved.buses}
+    assert [b for b, t in types.items() if t == REF_BUS] == [4]
+    assert types[1] == PQ_BUS
+    assert [i.problem for i in reference_check(solved)] == [None]

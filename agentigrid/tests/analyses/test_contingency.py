@@ -818,6 +818,16 @@ class TestNearestBuses:
         assert a.to_dict()["nearest_buses"] == 3
         assert a.scope_text() == "of the 3 nearest buses by hop count (6 with ties, up to 1 hop(s))"
 
+    def test_isolated_bus_and_its_branches_are_left_out(self, net):
+        # Buses 79 and 82 isolated in the case (type 4): ExaGO switches their
+        # branches off, so outages of 78-79, 79-80 and 82-x would change nothing.
+        for b in net.buses:
+            if b.bus_i in (79, 82):
+                b.type = 4
+        a = C.find_nearest_elements(net, _LOAD_77, 3)
+        assert not {79, 82} & {b["bus"] for b in a.buses}
+        assert all(not {79, 82} & {br["fbus"], br["tbus"]} for br in a.branches)
+
     def test_n2_count(self, net):
         a = C.find_nearest_elements(net, _LOAD_77, 3)
         pool = C.outages_from(a, ("branch", "gen", "load"))
