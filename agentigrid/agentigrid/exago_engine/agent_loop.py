@@ -4451,7 +4451,7 @@ class AgentLoopController:
             generators, label = self._latest_opflow.generators, "latest run"
         else:
             generators, label = net.generators, "case file dispatch"
-        units = marginal_cost.unit_costs(generators, net.gencost)
+        units = marginal_cost.unit_costs(generators, net.gencost, net.generators)
         result_text = marginal_cost.format_marginal_cost_view(units, label)
         query_desc = f"marginal_cost ({label}, {len(units)} units)"
 
@@ -4960,12 +4960,14 @@ class AgentLoopController:
                 gencost_list = net_for_info.gencost
                 ref_bus_ids = {b.bus_i for b in net_for_info.buses if b.type == 3}
             show_cost = "cost" in q or "coeff" in q or "detail" in q or "dispatch" in q
-            # gencost rows follow the case order, so keep each generator's index
-            for i, g in sorted(enumerate(opf.generators), key=lambda ig: -ig[1].Pg):
+            # gencost rows follow the case order, which the OPFLOW output does not
+            rows = (marginal_cost.case_rows(opf.generators, net_for_info.generators)
+                    if net_for_info is not None else list(range(len(opf.generators))))
+            for i, g in sorted(zip(rows, opf.generators), key=lambda ig: -ig[1].Pg):
                 status = "ON" if g.status == 1 else "OFF"
                 bus_type = " [SLACK]" if g.bus in ref_bus_ids else ""
                 cost_str = ""
-                if show_cost and gencost_list is not None and i < len(gencost_list):
+                if show_cost and gencost_list is not None and i is not None and i < len(gencost_list):
                     gc = gencost_list[i]
                     if hasattr(gc, "coeffs") and gc.coeffs:
                         cost_str = f" cost_coeffs={gc.coeffs}"

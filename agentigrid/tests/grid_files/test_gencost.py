@@ -25,6 +25,7 @@ def _net(costs: list[list[float]]) -> MATNetwork:
 def test_tuple_keeps_every_coefficient():
     assert _gencost_tuple([0.01, 20.0, 5.0]) == (0.01, 20.0, 5.0)
     assert _gencost_tuple([0.001, 0.0, 100.0, 0.0]) == (0.001, 0.0, 100.0, 0.0)
+    assert _gencost_tuple([0.0, 0.0, 100.0, 0.0]) == (0.0, 100.0, 0.0)   # zero c3 dropped
 
 
 def test_tuple_pads_short_lists_at_the_high_end():
@@ -33,8 +34,9 @@ def test_tuple_pads_short_lists_at_the_high_end():
 
 
 def test_metadata_reads_cubic_curves():
-    text = network_metadata(_net([[0.0, 0.0, 100.0, 0.0], [0.0, 0.0, 100.0, 0.0]]))
-    assert "c3=0.0, c2=0.0, c1=100.0, c0=0.0" in text
+    # c0 is not lost (it was before), and a zero c3 is the same curve as ncost 3
+    text = network_metadata(_net([[0.0, 0.0, 100.0, 0.0], [0.0, 100.0, 0.0]]))
+    assert "identical quadratic cost coefficients (c2=0.0, c1=100.0, c0=0.0)" in text
 
 
 def test_metadata_reads_linear_curves():
@@ -49,7 +51,15 @@ def test_metadata_lists_marginal_curves_without_c0():
     assert "Distinct marginal-cost curves (c0 left out):" not in text  # 5 slopes > 4
     costs = [[0.0, 0.0, 10.0, float(k)] for k in range(6)]
     text = network_metadata(_net(costs))
-    assert "c3=0.0, c2=0.0, c1=10.0: 6 generator(s)" in text
+    assert "c2=0.0, c1=10.0: 6 generator(s)" in text
+
+
+def test_metadata_warns_where_exago_reads_costs_differently():
+    text = network_metadata(_net([[0.001, 0.0, 10.0, 0.0], [0.0, 20.0, 0.0]]))
+    assert "1 online generator(s) have a non-zero c3" in text
+    assert "different ncost [3, 4]" in text
+    text = network_metadata(_net([[0.0, 20.0, 0.0], [0.0, 30.0, 0.0]]))
+    assert "ExaGO reads" not in text
 
 
 def _result(pg: list[float]) -> OPFLOWResult:
@@ -83,6 +93,26 @@ def test_generator_listing_shows_each_units_own_cost():
     ctrl._base_network = net
     ctrl._current_network = net
     ctrl._latest_opflow = _result([10.0, 90.0])   # listed by Pg: bus 2 first
+    text = ctrl._run_analysis_query("generator cost")
+    line = {int(l.split()[1].rstrip(":")): l for l in text.splitlines() if l.strip().startswith("Bus")}
+    assert "cost_coeffs=[0.0, 11.0, 0.0]" in line[1]
+    assert "cost_coeffs=[0.0, 22.0, 0.0]" in line[2]
+
+
+def test_generator_listing_matches_costs_when_exago_reorders():
+    from unittest.mock import MagicMock
+
+    from agentigrid.exago_engine.agent_loop import AgentLoopController
+
+    net = _net([[0.0, 11.0, 0.0], [0.0, 22.0, 0.0]])
+    net.generators.reverse()            # case rows: bus 2 first, then bus 1
+    net.gencost.reverse()
+    ctrl = AgentLoopController.__new__(AgentLoopController)
+    ctrl._config = MagicMock()
+    ctrl._config.search.application = "opflow"
+    ctrl._base_network = net
+    ctrl._current_network = net
+    ctrl._latest_opflow = _result([10.0, 90.0])   # ExaGO prints bus 1, then bus 2
     text = ctrl._run_analysis_query("generator cost")
     line = {int(l.split()[1].rstrip(":")): l for l in text.splitlines() if l.strip().startswith("Bus")}
     assert "cost_coeffs=[0.0, 11.0, 0.0]" in line[1]
