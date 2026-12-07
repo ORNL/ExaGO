@@ -36,6 +36,35 @@ def test_schema_exemplars_certify_on_case118():
         assert ex["response"]["action"] in schema.TOP_LEVEL_ACTIONS
 
 
+def test_schema_analyze_examples_run_through_the_agent_loop():
+    """Every analyze example is accepted by the agent loop's own handler, and
+    every analyze query the agent offers has an example (SOPFLOW-only
+    scenario_voltage_spread aside)."""
+    ref = ROOT.parent / "datafiles" / "case118.m"
+    chunks = schema.build(ref)
+    analyze = [c for c in chunks if '"action": "analyze"' in c]
+    assert analyze and all("validated" in c.splitlines()[0] for c in analyze)
+    assert sum("query run on held-out case118" in c for c in analyze) >= 5
+    covered = {ex["response"]["query_type"] for ex in schema.EXEMPLARS
+               if ex["response"]["action"] == "analyze"}
+    assert covered == {"incident_branches", "affected_elements", "radial_branches", "reference_check",
+                       "load_power", "base_comparison", "solver_verdict", "marginal_cost",
+                       "affected_group"}
+
+
+@pytest.mark.parametrize("query", [
+    {"query_type": "nearest_neighbors", "bus": 49, "k": 3},        # no such query type
+    {"query_type": "affected_group", "metric": "bogus"},           # bad field
+    {"query_type": "load_power", "S": 50.0, "P": 40.0, "pf": 0.9}, # S and P together
+])
+def test_schema_rejects_analyze_queries_the_agent_refuses(query):
+    from agentigrid.exago_parsers.matpower_parser import parse_matpower
+    ref_net = parse_matpower(ROOT.parent / "datafiles" / "case118.m")
+    bad = {"request": "x", "apps": ["opflow"], "response": {"action": "analyze", **query}}
+    with pytest.raises(ValueError, match="refuses"):
+        schema.certify(bad, ref_net)
+
+
 def test_schema_rejects_top_level_command():
     bad = {"request": "x", "apps": ["opflow"],
            "response": {"action": "set_all_bus_vlimits", "Vmin": 0.9, "Vmax": 1.1}}
