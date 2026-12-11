@@ -330,7 +330,8 @@ void OPFLOWHIOPInterface::solution_callback(
 PetscErrorCode OPFLOWSolverSetUp_HIOP(OPFLOW opflow) {
   PetscErrorCode ierr;
   OPFLOWSolver_HIOP hiop = (OPFLOWSolver_HIOP)opflow->solver;
-  PetscBool ismodelpbpolhiop, ismodelpbpolrajahiop;
+  PetscBool ismodelpbpolhiop = PETSC_FALSE;
+  PetscBool ismodelpbpolrajahiop = PETSC_FALSE;
   HIOPComputeMode compute_mode = AUTO;
 #ifndef EXAGO_ENABLE_GPU
   opflow->mem_space = DEFAULT;
@@ -435,8 +436,6 @@ PetscErrorCode OPFLOWSolverSetUp_HIOP(OPFLOW opflow) {
   ierr = PetscStrcmp(opflow->modelname, OPFLOWMODEL_PBPOLRAJAHIOP,
                      &ismodelpbpolrajahiop);
   CHKERRQ(ierr);
-#else
-  ismodelpbpolrajahiop = false;
 #endif
   if (!ismodelpbpolhiop && !ismodelpbpolrajahiop) {
     SETERRQ(PETSC_COMM_SELF, PETSC_ERR_SUP,
