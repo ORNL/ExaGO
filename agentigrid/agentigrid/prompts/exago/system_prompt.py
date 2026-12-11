@@ -855,6 +855,14 @@ goal in ONE step over a sequence of smaller steps.
   "reactive adequacy", "Qmax at Pmax"             -> 4f, feasibility_predicate reactive_adequacy
   "which elements are near bus X"                 -> analyze, query_type affected_elements
   "which branches touch bus X"                    -> analyze, query_type incident_branches
+  "outages around bus X by hop count"             -> 4c with "nearest_buses": number of buses
+  "which outages cut part of the network off"     -> analyze, query_type radial_branches
+  "reference / slack bus of each island"          -> analyze, query_type reference_check
+  "new or worse violations than the base case"    -> analyze, query_type base_comparison (optional "iteration")
+  "most affected buses"                           -> analyze, query_type affected_group, "metric": voltage_change, limit_distance or scenario_spread
+  "marginal cost", "merit order"                  -> analyze, query_type marginal_cost
+  "did the solve give an answer"                  -> analyze, query_type solver_verdict (optional "iteration")
+  "load given in MVA and power factor"            -> analyze, query_type load_power, "S" (MVA) or "P" (MW) with "pf"; "leading": true for Q < 0
 
 Never answer a per-bus question with scale_all_loads. That scales the whole network
 uniformly and tells you nothing about individual buses.

@@ -76,9 +76,18 @@ def describe_contingency_scope(meta: dict) -> str:
         buses = aff.get("buses") or []
         n_subs = len({b["substation"] for b in buses})
         n_tiers = max((b["tier"] for b in buses), default=-1) + 1
+        if aff.get("nearest_buses") is not None:
+            scope = (
+                f"the {aff['nearest_buses']} nearest buses by hop count "
+                f"(up to {n_tiers - 1} hop(s))"
+            )
+        else:
+            scope = (
+                f"{n_subs} substations in {n_tiers} tier(s) within "
+                f"substation depth {meta.get('substation_depth', '?')}"
+            )
         return (
-            f"around {what}; {n_subs} substations in {n_tiers} tier(s) within "
-            f"substation depth {meta.get('substation_depth', '?')} "
+            f"around {what}; {scope} "
             f"({len(buses)} buses, {len(aff.get('branches') or [])} branches, "
             f"{len(aff.get('gens') or [])} generators, {len(aff.get('loads') or [])} loads, "
             f"{len(aff.get('shunts') or [])} shunts)"
@@ -1144,6 +1153,12 @@ class SearchJournal:
             data["analysis_error"] = self.analysis_error
         if self.llm_events:
             data["llm_events"] = self.llm_events
+        if getattr(self, "rag_enabled", None) is not None:
+            data["rag_enabled"] = self.rag_enabled
+        if getattr(self, "rag_config", None) is not None:
+            data["rag_config"] = self.rag_config
+        if getattr(self, "rag_log", None):
+            data["rag_log"] = self.rag_log
         path.write_text(json.dumps(data, indent=2), encoding="utf-8")
         logger.info("Journal exported to %s (%d entries)", path, len(self._entries))
 
