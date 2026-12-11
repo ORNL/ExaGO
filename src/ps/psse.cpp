@@ -428,6 +428,13 @@ struct Parser {
     Warn("PSS(R)E parser: Record type: " + type + " remains untested.");
   }
 
+#define WARN_UNTESTED(name)                                                    \
+  static bool warned = false;                                                  \
+  if (!warned) {                                                               \
+    Untested(#name);                                                           \
+    warned = true;                                                             \
+  }
+
   SystemWideData ParseSystemWideData(std::istream &is) {
     if (rev >= 34) {
       LineItemStream firstLine(is);
@@ -634,7 +641,7 @@ struct Parser {
   }
 
   void ParseRecord(LineItemStream &lis, ImpedanceCorrectionTable &ic) {
-    Untested("ImpedanceCorrectionTable");
+    WARN_UNTESTED("ImpedanceCorrectionTable");
     using Correction = ImpedanceCorrectionTable::Correction;
     lis >> Req >> ic.i;
     if (rev >= 34) {
@@ -685,7 +692,7 @@ struct Parser {
   }
 
   void ParseRecord(LineItemStream &lis, MultiTerminalDCLine &dc) {
-    Untested("MultiTerminalDCLine");
+    WARN_UNTESTED("MultiTerminalDCLine");
     lis >> Req >> QuoteStringParse{dc.name} >> dc.nconv >> dc.ndcbs >> dc.ndcln;
     lis >> Check >> dc.mdc;
     lis >> Req >> BusIdParse(dc.vconv);
@@ -702,7 +709,7 @@ struct Parser {
   }
 
   void ParseRecord(LineItemStream &lis, MultiSectionLineGroup &grp) {
-    Untested("MultiSectionLineGroup");
+    WARN_UNTESTED("MultiSectionLineGroup");
     lis >> Req >> BusIdParse(grp.i) >> BusIdParse(grp.j);
     lis >> Check >> QuoteStringParse{grp.id} >> grp.met;
     if (grp.id.size() != 2 || grp.id[0] != '&') {
@@ -720,7 +727,7 @@ struct Parser {
   }
 
   void ParseRecord(LineItemStream &lis, InterAreaTransfer &tr) {
-    Untested("InterAreaTransfer");
+    WARN_UNTESTED("InterAreaTransfer");
     lis >> Req >> tr.arfrom >> tr.arto;
     std::string trid{"1"};
     lis >> Check >> QuoteStringParse{trid};
@@ -737,7 +744,7 @@ struct Parser {
   }
 
   void ParseRecord(LineItemStream &lis, FACTSDevice &fc) {
-    Untested("FACTSDevice");
+    WARN_UNTESTED("FACTSDevice");
     lis >> Req >> NonEmptyStringParse{fc.name} >> BusIdParse(fc.i);
     lis >> Check >> BusIdParse(fc.j) >> fc.mode >> fc.pdes >> fc.qdes >>
         fc.vset >> fc.shmx >> fc.trmx >> fc.vtmn >> fc.vtmx >> fc.vsmx >>
@@ -763,13 +770,13 @@ struct Parser {
   UNSUPPORTED(Substation)
 
   void ParseRecord(LineItemStream &lis, opf::ChangeCode &ch) {
-    Untested("opf::ChangeCode");
+    WARN_UNTESTED("opf::ChangeCode");
 
     lis >> Req >> ch.icode;
   }
 
   void ParseRecord(LineItemStream &lis, opf::BusVoltageConstraint &bvc) {
-    Untested("opf::BusVoltageConstraint");
+    WARN_UNTESTED("opf::BusVoltageConstraint");
 
     int bus_id;
     lis >> Req >> bus_id;
@@ -788,7 +795,7 @@ struct Parser {
   UNSUPPORTED(opf::AdjustableBranchReactance)
 
   void ParseRecord(LineItemStream &lis, opf::PiecewiseLinearCostTable &ct) {
-    Untested("opf::PiecewiseLinearCostTable");
+    WARN_UNTESTED("opf::PiecewiseLinearCostTable");
 
     lis >> Req >> ct.ltbl >> Check >> ct.label >> ct.npairs;
     for (std::size_t i = 0; i < ct.npairs; ++i) {
@@ -799,7 +806,7 @@ struct Parser {
   }
 
   void ParseRecord(LineItemStream &lis, opf::PiecewiseQuadraticCostTable &ct) {
-    Untested("opf::PiecewiseQuadraticCostTable");
+    WARN_UNTESTED("opf::PiecewiseQuadraticCostTable");
 
     lis >> Req >> ct.qtbl >> Check >> ct.label >> ct.cost >> ct.npairs;
     for (std::size_t i = 0; i < ct.npairs; ++i) {
@@ -810,7 +817,7 @@ struct Parser {
   }
 
   void ParseRecord(LineItemStream &lis, opf::PolyExpCostCurveTable &ct) {
-    Untested("opf::PolyExpCostCurveTable");
+    WARN_UNTESTED("opf::PolyExpCostCurveTable");
 
     lis >> Req >> ct.ptbl >> Check >> ct.label >> ct.cost >> ct.costlin >>
         ct.costquad >> ct.costexp >> ct.expn;
@@ -1194,19 +1201,41 @@ PetscErrorCode ConvertToPS(PS ps, const Network &nw) {
     bus.nload++;
   }
 
+  auto add_shunt_to_bus = [ps](std::size_t bus_ii, const FixedBusShunt &shunt) {
+    if (ps->bus[bus_ii].nshunt > 0) {
+      Warn("Bus " + std::to_string(shunt.i.id) +
+           ": more than one fixed shunt at bus not supported. "
+           "Simulation will be attempted modeling all shunts as one.");
+      ps->bus[bus_ii].gl += shunt.gl / ps->MVAbase;
+      ps->bus[bus_ii].bl += shunt.bl / ps->MVAbase;
+      return;
+    }
+    ps->bus[bus_ii].nshunt++;
+    ps->bus[bus_ii].gl = shunt.gl / ps->MVAbase;
+    ps->bus[bus_ii].bl = shunt.bl / ps->MVAbase;
+  };
+
   // fixed_bus_shunts
   for (auto &shunt : nw.fixed_bus_shunts) {
     if (shunt.status == 0) {
       continue;
     }
     auto bus_ii = nw.bus_mapping->GetInternalIndex(shunt.i);
-    if (ps->bus[bus_ii].nshunt > 0) {
-      Warn("Bus " + std::to_string(shunt.i.id) +
-           ": more than one fixed shunt at bus not supported");
+    add_shunt_to_bus(bus_ii, shunt);
+  }
+  if (!nw.switched_shunts.empty()) {
+    Warn("File \'" + nw.file_name +
+         "\' contains \'SWITCHED SHUNT\' data, "
+         "which currently is not accurately represented in the PS data "
+         "structure. Simulation will be attempted converting to fixed shunts.");
+  }
+  for (auto &shunt : nw.switched_shunts) {
+    if (shunt.stat == 0) {
+      continue;
     }
-    ps->bus[bus_ii].nshunt++;
-    ps->bus[bus_ii].gl = shunt.gl / ps->MVAbase;
-    ps->bus[bus_ii].bl = shunt.bl / ps->MVAbase;
+    auto bus_ii = nw.bus_mapping->GetInternalIndex(shunt.i);
+    add_shunt_to_bus(bus_ii,
+                     FixedBusShunt{shunt.i, "1", shunt.stat, 0.0, shunt.binit});
   }
 
   // generators
@@ -1256,11 +1285,11 @@ PetscErrorCode ConvertToPS(PS ps, const Network &nw) {
       if (!Approx(dgen.vs, bus.vm)) {
         std::stringstream ss;
         ss << "Generator at bus " << bus.bus_i << std::fixed
-           << ": voltage setpoint (" << dgen.vs
-           << ") different from bus voltage magnitude (" << bus.vm << ")";
-        // FIXME
+           << ": voltage setpoint (" << dgen.vs << ") different from "
+           << "bus voltage magnitude (" << bus.vm << "); "
+           << "using generator voltage setpoint";
         // Warn(ss.str());
-        Error(ss.str());
+        bus.vm = dgen.vs;
       }
       bus.ngenON++;
       ps->NgenON++;
@@ -1270,8 +1299,10 @@ PetscErrorCode ConvertToPS(PS ps, const Network &nw) {
   // lines
   int nbranch = nw.branches.size();
   int ntrans = nw.transformers.size();
-  int nttdc = nw.two_terminal_dc_lines.size();
-  ps->Nline = ps->nline = nbranch + ntrans + nttdc;
+  // TODO
+  // int nttdc = nw.two_terminal_dc_lines.size();
+  // ps->Nline = ps->nline = nbranch + ntrans + nttdc;
+  ps->Nline = ps->nline = nbranch + ntrans;
   ierr = PetscCalloc1(ps->Nline, &ps->line);
   CHKERRQ(ierr);
   auto configure_line = [&nw](auto &line) {
@@ -1365,31 +1396,60 @@ PetscErrorCode ConvertToPS(PS ps, const Network &nw) {
 
     configure_line(dline);
   }
-  for (int i = 0; i < nttdc; ++i) {
-    auto &dline = ps->line[i + nbranch + ntrans];
-    auto &sline = nw.two_terminal_dc_lines[i];
-    // TODO: set up line as dc line
-  }
+  // for (int i = 0; i < nttdc; ++i) {
+  // auto &dline = ps->line[i + nbranch + ntrans];
+  // auto &sline = nw.two_terminal_dc_lines[i];
+  // TODO: set up line as dc line
+  // }
 
   auto unsupported_contents_error = [&nw](const std::string &label) {
     std::stringstream ss;
-    ss << "File \'" << nw.file_name << "\' contains \'" << label
-       << "\' data, which currently cannot be "
-          "represented in the PS data structure";
-    ExaGOLog(EXAGO_LOG_WARN, ss.str());
+    ss << "File \'" << nw.file_name << "\' contains \'" << label << "\' data, "
+       << "which currently is not represented in the PS data structure";
+    Warn(ss.str());
   };
 
+  if (!nw.system_switching_devices.empty()) {
+    unsupported_contents_error("SYSTEM SWITCHING DEVICE");
+  }
   if (!nw.area_interchanges.empty()) {
     unsupported_contents_error("AREA");
+  }
+  if (!nw.two_terminal_dc_lines.empty()) {
+    unsupported_contents_error("TWO-TERMINAL DC");
+  }
+  if (!nw.vsc_dc_lines.empty()) {
+    unsupported_contents_error("VSC DC LINE");
+  }
+  if (!nw.impedance_correction_tables.empty()) {
+    unsupported_contents_error("IMPEDANCE CORRECTION");
+  }
+  if (!nw.multi_terminal_dc_lines.empty()) {
+    unsupported_contents_error("MULTI-TERMINAL DC");
+  }
+  if (!nw.multi_section_line_groups.empty()) {
+    unsupported_contents_error("MULTI-SECTION LINE");
   }
   if (!nw.zones.empty()) {
     unsupported_contents_error("ZONE");
   }
+  if (!nw.inter_area_transfers.empty()) {
+    unsupported_contents_error("INTER-AREA TRANSFER");
+  }
   if (!nw.owners.empty()) {
     unsupported_contents_error("OWNER");
   }
-  if (!nw.switched_shunts.empty()) {
-    unsupported_contents_error("SWITCHED SHUNT");
+  if (!nw.facts_devices.empty()) {
+    unsupported_contents_error("FACTS DEVICE");
+  }
+  if (!nw.gne_devices.empty()) {
+    unsupported_contents_error("GNE DEVICE");
+  }
+  if (!nw.induction_machines.empty()) {
+    unsupported_contents_error("INDUCTION MACHINE");
+  }
+  if (!nw.substations.empty()) {
+    unsupported_contents_error("SUBSTATION");
   }
 
   PetscFunctionReturn(0);
