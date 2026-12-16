@@ -80,7 +80,9 @@ def solution_to_case(path, gic_text=None, source_case=None):
             names = re.findall(r"'([^']+)'", section.group(1))
             if len(names) == len(network.buses):
                 for bus, name in zip(network.buses, names):
-                    station = re.sub(r"\s+\d+$", "", name).strip().upper()
+                    station = re.sub(r"\s+\d+$", "", name.strip()).upper()
+                    if station not in gic_by_name:
+                        station = re.sub(r"-\d+$", "", station)
                     if station in gic_by_name:
                         gic_coordinates[bus.bus_i] = gic_by_name[station]
         if any(bus.bus_i not in gic_coordinates for bus in network.buses):
@@ -233,7 +235,8 @@ def render_visualization(session):
         "Upload a GIC file for the network to be placed geographically."
     )
     gic_file = st.file_uploader(
-        "Optional GIC coordinates (.gic)", type=["gic"], key="agentigrid_viz_gic"
+        "Optional GIC coordinates (.gic)", type=["gic"],
+        key=f"agentigrid_viz_gic_{session.base_case_path}",
     )
     iteration = st.selectbox(
         "Saved solution",
