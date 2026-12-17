@@ -708,7 +708,7 @@ with tab_python:
             "# Create OPFLOW instance",
             "opf = exago.OPFLOW()",
             "",
-            f'opf.read_mat_power_data("{py_netfile}")',
+            f'opf.read_mat_power_data({py_netfile!r})',
             "",
         ]
         model_val = st.session_state.get("opf_model", "POWER_BALANCE_POLAR")
@@ -758,11 +758,11 @@ with tab_python:
             "# Create SCOPFLOW instance",
             "scopf = exago.SCOPFLOW()",
             "",
-            f'scopf.set_network_data("{py_netfile}")',
+            f'scopf.set_network_data({py_netfile!r})',
             "",
         ]
-        if st.session_state.get("scop_ctg"):
-            body.append(f'scopf.set_contingency_data("{st.session_state["scop_ctg"]}", exago.ContingencyFileInputFormat.NATIVE)')
+        if ctg_file:
+            body.append(f'scopf.set_contingency_data({ctg_file!r}, exago.ContingencyFileInputFormat.NATIVE)')
         nc = st.session_state.get("scop_nc", -1)
         body.append(f"scopf.set_num_contingencies({nc})")
         solver_val = st.session_state.get("scop_solver", "IPOPT")
@@ -785,15 +785,15 @@ with tab_python:
             "# Create SOPFLOW instance",
             "sopf = exago.SOPFLOW()",
             "",
-            f'sopf.set_network_data("{py_netfile}")',
+            f'sopf.set_network_data({py_netfile!r})',
             "",
         ]
-        if st.session_state.get("sop_scen"):
-            body.append(f'sopf.set_scenario_data("{st.session_state["sop_scen"]}", exago.ScenarioFileInputFormat.NATIVE_SINGLEPERIOD, exago.ScenarioUncertaintyType.WIND)')
+        if scen:
+            body.append(f'sopf.set_scenario_data({scen!r}, exago.ScenarioFileInputFormat.NATIVE_SINGLEPERIOD, exago.ScenarioUncertaintyType.WIND)')
         ns = st.session_state.get("sop_ns", -1)
         body.append(f"sopf.set_num_scenarios({ns})")
-        if st.session_state.get("sop_ctg"):
-            body.append(f'sopf.set_contingency_data("{st.session_state["sop_ctg"]}", exago.ContingencyFileInputFormat.NATIVE)')
+        if ctg_file:
+            body.append(f'sopf.set_contingency_data({ctg_file!r}, exago.ContingencyFileInputFormat.NATIVE)')
         nc = st.session_state.get("sop_nc", -1)
         body.append(f"sopf.set_num_contingencies({nc})")
         solver_val = st.session_state.get("sop_solver", "IPOPT")
@@ -814,13 +814,11 @@ with tab_python:
             "# Create TCOPFLOW instance",
             "tcopf = exago.TCOPFLOW()",
             "",
-            f'tcopf.set_network_data("{py_netfile}")',
+            f'tcopf.set_network_data({py_netfile!r})',
             "",
         ]
-        tc_lp = st.session_state.get("tc_lp")
-        tc_lq = st.session_state.get("tc_lq")
-        if tc_lp and tc_lq:
-            body.append(f'tcopf.set_load_profiles("{tc_lp}", "{tc_lq}")')
+        if lp and lq:
+            body.append(f'tcopf.set_load_profiles({lp!r}, {lq!r})')
         dt_val = st.session_state.get("tc_dt", 5.0)
         dur_val = st.session_state.get("tc_dur", 0.5)
         body.append(f"tcopf.set_time_step_and_duration({dt_val}, {dur_val})")
@@ -840,7 +838,7 @@ with tab_python:
             "# Create PFLOW instance",
             "pf = exago.PFLOW()",
             "",
-            f'pf.read_mat_power_data("{py_netfile}")',
+            f'pf.read_mat_power_data({py_netfile!r})',
             "",
             "# Solve",
             "pf.solve()",
