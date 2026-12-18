@@ -1,4 +1,6 @@
+#include <cstdint>
 #include <private/psimpl.h>
+#include <unordered_map>
 
 /*
   PSReadPSSERawData - Reads the PSSE raw data file and populates the PS object
@@ -484,6 +486,12 @@ PetscErrorCode PSReadPSSERawData(PS ps, const char netfile[]) {
   PetscFunctionReturn(0);
 }
 
+/* Returns a unique key for the ordered pair of bus numbers:
+   i in the high 32 bits, j in the low 32 bits. */
+static inline std::uint64_t BusPairKey(PetscInt i, PetscInt j) {
+  return ((std::uint64_t)(std::uint32_t)i << 32) | (std::uint32_t)j;
+}
+
 /* Returns true if busum is in the isolated_buses list */
 PetscBool BusIsIsolated(PetscInt busnum, PetscInt nisolated_buses,
                         PetscInt *isolated_buses) {
@@ -513,7 +521,7 @@ PetscErrorCode PSReadMatPowerData(PS ps, const char netfile[]) {
   PSLOAD Load;
   PSGEN Gen;
   PSLINE Branch;
-  PetscInt line_counter = 0, linenum;
+  PetscInt line_counter = 0;
   PetscInt
       bus_start_line = -1,
       bus_end_line =
@@ -752,6 +760,11 @@ PetscErrorCode PSReadMatPowerData(PS ps, const char netfile[]) {
     temp_geni[i] = line_counter + 1; // initialize
 
   PetscInt i_idx = -1, isol_idx = 0, isol_idx2 = 0, isol_idx3 = 0;
+
+  /* Build map counting parallel lines. Reserve space based on the AC and DC
+     line counts */
+  std::unordered_map<std::uint64_t, PetscInt> parallel_line_count;
+  parallel_line_count.reserve(br_numlines + dcline_numlines);
 
   fp = fopen(netfile, "r");
   /* Reading data */
@@ -1157,12 +1170,9 @@ PetscErrorCode PSReadMatPowerData(PS ps, const char netfile[]) {
       Bus[Branch[bri].internal_i].nconnlines++;
       Bus[Branch[bri].internal_j].nconnlines++;
 
-      PetscInt lineididx = 0;
-      for (linenum = 0; linenum < bri - 1; linenum++) {
-        if (Branch[bri].internal_i == Branch[linenum].internal_i &&
-            Branch[bri].internal_j == Branch[linenum].internal_j)
-          lineididx += 1;
-      }
+      /* get number of lines between the same pair of buses, increment */
+      PetscInt lineididx = parallel_line_count[BusPairKey(
+          Branch[bri].internal_i, Branch[bri].internal_j)]++;
 
       /* MatPower does not have ids for lines. Using bri+1 as the id */
       snprintf(Branch[bri].ckt, 3, "%-2d", 1 + lineididx);
@@ -1286,12 +1296,9 @@ PetscErrorCode PSReadMatPowerData(PS ps, const char netfile[]) {
       Branch[bri].zonef = Bus[Branch[bri].internal_i].zone;
       Branch[bri].zonet = Bus[Branch[bri].internal_j].zone;
 
-      PetscInt lineididx = 0;
-      for (linenum = 0; linenum < bri - 1; linenum++) {
-        if (Branch[bri].internal_i == Branch[linenum].internal_i &&
-            Branch[bri].internal_j == Branch[linenum].internal_j)
-          lineididx += 1;
-      }
+      /* get number of lines between the same pair of buses, increment */
+      PetscInt lineididx = parallel_line_count[BusPairKey(
+          Branch[bri].internal_i, Branch[bri].internal_j)]++;
 
       /* MatPower does not have ids for lines. Using bri+1 as the id */
       snprintf(Branch[bri].ckt, 3, "%-2d", 1 + lineididx);
