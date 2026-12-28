@@ -63,7 +63,7 @@
 
         "@luma.gl/engine": "https://esm.sh/@luma.gl/engine@9.4.2?external=@luma.gl/core,@luma.gl/shadertools",
 
-        "@luma.gl/webgl": "https://esm.sh/@luma.gl/webgl@9.4.2?external=@luma.gl/core",
+        "@luma.gl/webgl": "https://esm.sh/@luma.gl/webgl@9.4.2?external=@luma.gl/core&keep-names",
         "@luma.gl/webgl/constants": "https://esm.sh/@luma.gl/webgl@9.4.2/constants?external=@luma.gl/core,@luma.gl/constants",
         "@luma.gl/webgl/debug": "https://esm.sh/@luma.gl/webgl@9.4.2/debug?external=@luma.gl/core",
         "@luma.gl/webgl/webgl-constants": "https://esm.sh/@luma.gl/webgl@9.4.2/webgl-constants?external=@luma.gl/core,@luma.gl/constants",
@@ -135,7 +135,7 @@
     <div id="root"></div>
     <script type="text/jsx">
       import { createRoot } from "react-dom/client";
-      import { StrictMode, useMemo, useRef, useState, useCallback, useEffect } from "react";
+      import { StrictMode, useMemo, useRef, useState, useCallback, useEffect, useLayoutEffect } from "react";
       import { filterFlows } from "exago/dataprocess";
 
       import { FlowmapLayer, PickingType } from "@flowmap.gl/layers";
@@ -169,9 +169,19 @@
       import ReactMarkdown from "react-markdown";
       import remarkGfm from "remark-gfm";
 
+      const chatMarkdownComponents = {
+        table({ node, ...props }) {
+          return (
+            <div className="chat-table-scroll" tabIndex={0} role="region" aria-label="Chat table">
+              <table {...props} />
+            </div>
+          );
+        },
+      };
+
       function GfmMarkdownComponent({ children }) {
         return (
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={chatMarkdownComponents}>
             {children}
           </ReactMarkdown>
         );
@@ -534,19 +544,23 @@
 
 
       // ─── DeckOverlay ─────────────────────────────────────────────────────────────
-      function DeckOverlay({ layers, onClick }) {
+      function DeckOverlay({ layers, viewState, onClick, onHover }) {
         const overlay = useControl(
           () =>
             new MapboxOverlay({
               interleaved: true,
+              pickingRadius: 0,
               layers,
               onClick,
             })
         );
 
         useEffect(() => {
-          overlay.setProps({ layers, onClick });
-        }, [overlay, layers, onClick]);
+          overlay.setProps({
+            layers, viewState, onClick,
+            onHover: (info, event) => onHover(info, event, overlay),
+          });
+        }, [overlay, layers, viewState, onClick, onHover]);
 
         return null;
       }
@@ -605,6 +619,7 @@
       // ─── App ─────────────────────────────────────────────────────────────────────
       function App({
         caseId,
+        schematic,
         refdata,
         refflowdata,
         refflowdata_reactive,
@@ -669,6 +684,35 @@
         const [initialViewState, setInitialViewState] = useState(homeViewState);
         const [showPopup, setShowPopup] = useState({ display: false, info: "", name: "" });
         const [tooltip, setTooltip] = useState();
+        const currentHoverEvent = useRef(null);
+        const clearTooltip = useCallback(() => {
+          currentHoverEvent.current = null;
+          setTooltip(undefined);
+        }, []);
+
+        const onDeckHover = useCallback((info, event, overlay) => {
+          if (!info.picked || info.index < 0 || !info.layer.props.onHover) {
+            clearTooltip();
+            return;
+          }
+          if (info.layer instanceof FlowmapLayer) {
+            const asset = overlay.pickObject({
+              x: info.x, y: info.y,
+              layerIds: ["geojson", "gen-column", "gen-column-cap"],
+            });
+            if (asset?.object) {
+              currentHoverEvent.current = null;
+              setTooltip(asset.layer.id === "geojson" ? getNetworkTooltip(asset) : getGeneratorTooltip(asset));
+              return;
+            }
+            setTooltip(undefined);
+          }
+          currentHoverEvent.current = event;
+        }, [clearTooltip]);
+
+        const onFlowHover = useCallback((info, event) => {
+          if (event === currentHoverEvent.current) setTooltip(getFlowTooltip(info));
+        }, []);
 
         // Fly to the new dataset extent whenever the source data changes (dropdown
         // switch or new file upload both produce a fresh homeViewState object).
@@ -730,9 +774,9 @@
           setZoneNameSelectItems([]);
           setDoughlabels(["Wind", "Solar", "Nuclear", "Natural Gas", "Hydro", "Coal", "Other"]);
           setChartVersion((v) => v + 1);
-          setTooltip(undefined);
+          clearTooltip();
           setScreenshotUrl(null);
-        }, [refdata]);
+        }, [refdata, clearTooltip]);
 
         // ─── Rotate camera ────────────────────────────────────────────────────────
         // FIX: use a ref instead of a plain var so the value survives re-renders
@@ -1224,8 +1268,10 @@
           ? settings.genBarRadius * Math.pow(2, RADIUS_REF_ZOOM - (initialViewState.zoom ?? RADIUS_REF_ZOOM))
           : settings.genBarRadius;
 
+        const flatLayerParameters = { depthCompare: "always", depthWriteEnabled: false };
         const layer_flow_active = new FlowmapLayer({
           id: "layer-flow",
+          parameters: flatLayerParameters,
           data: flowdata,
           visible: flowlayeractive,
           animationEnabled: settings.activeFlowAnimate,
@@ -1244,12 +1290,13 @@
           getLocationLon: (l) => l.lon,
           getLocationName: (l) => l.name,
           pickable: true,
-          onHover: (info) => setTooltip(getTooltipState(info)),
+          onHover: onFlowHover,
           onClick: (info) => console.log("clicked", info.object?.type, info.object),
         });
 
         const layer_flow_reactive = new FlowmapLayer({
           id: "layer-flow-reactive",
+          parameters: flatLayerParameters,
           data: reactiveflowdata,
           visible: reactiveflowlayeractive,
           animationEnabled: settings.reactiveFlowAnimate,
@@ -1268,9 +1315,14 @@
           getLocationLon: (l) => l.lon,
           getLocationName: (l) => l.name,
           pickable: true,
-          onHover: (info) => setTooltip(getTooltipState(info)),
+          onHover: onFlowHover,
           onClick: (info) => console.log("clicked", info.object?.type, info.object),
         });
+
+        useEffect(() => {
+          clearTooltip();
+        }, [netlayeractive, genlayeractive, genlayercapactive, flowlayeractive,
+            reactiveflowlayeractive, settings.showCountyBoundaries, schematic, clearTooltip]);
 
         const layer_network = new GeoJsonLayer({
           id: "geojson",
@@ -1288,60 +1340,7 @@
           getPointRadius: settings.networkPointRadius,
           pointRadiusUnits: "pixels",
           getLineWidth: LineWidth,
-          onHover: (info) => {
-            if (!info?.object) return setTooltip(undefined);
-            const p = info.object.properties;
-            const isLine = info.object.geometry.type === "LineString";
-
-            let content;
-            if (isLine) {
-              const RATE_A = p.RATE_A > 0 ? p.RATE_A : 10000;
-              const pLoading = Math.abs(p.PF / RATE_A) * 100;
-              const qLoading = Math.abs(p.QF / RATE_A) * 100;
-              content = (
-                <div style={{ minWidth: 210, fontFamily: "Inter, system-ui, sans-serif" }}>
-                  <div style={ttHead}>{p.NAME}</div>
-                  <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
-                    <tbody>
-                      <tr><td style={ttLabel}>Voltage</td>      <td style={ttVal}>{p.KV != null ? `${p.KV} kV` : "—"}</td></tr>
-                      <tr><td style={ttLabel}>P from (PF)</td>  <td style={ttVal}>{p.PF != null ? `${p.PF.toFixed(2)} MW` : "—"}</td></tr>
-                      {p.PT != null && <tr><td style={ttLabel}>P to (PT)</td>    <td style={ttVal}>{p.PT.toFixed(2)} MW</td></tr>}
-                      <tr><td style={ttLabel}>Q from (QF)</td>  <td style={ttVal}>{p.QF != null ? `${p.QF.toFixed(2)} MVAR` : "—"}</td></tr>
-                      {p.QT != null && <tr><td style={ttLabel}>Q to (QT)</td>    <td style={ttVal}>{p.QT.toFixed(2)} MVAR</td></tr>}
-                      <tr><td style={ttLabel}>Rating (A)</td>   <td style={ttVal}>{p.RATE_A != null ? `${p.RATE_A} MW` : "—"}</td></tr>
-                      <tr><td style={ttLabel}>P loading</td>    <td style={{ ...ttVal, color: pLoading > 90 ? "#ff6b6b" : pLoading > 70 ? "#ffd93d" : "#6bffb8" }}>{pLoading.toFixed(1)}%</td></tr>
-                      {p.QF != null && p.RATE_A > 0 && <tr><td style={ttLabel}>Q loading</td><td style={ttVal}>{qLoading.toFixed(1)}%</td></tr>}
-                    </tbody>
-                  </table>
-                </div>
-              );
-            } else {
-              const kvList = Array.isArray(p.KVlevels) ? p.KVlevels.join(", ") : p.KVlevels;
-              content = (
-                <div style={{ minWidth: 200, fontFamily: "Inter, system-ui, sans-serif" }}>
-                  <div style={ttHead}>{p.NAME}</div>
-                  <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
-                    <tbody>
-                      <tr><td style={ttLabel}>Voltage level</td> <td style={ttVal}>{kvList != null ? `${kvList} kV` : "—"}</td></tr>
-                      <tr><td style={ttLabel}>|V| (Vm)</td>       <td style={ttVal}>{p.Vm != null ? `${p.Vm.toFixed(4)} p.u.` : "—"}</td></tr>
-                      {p.Va != null && <tr><td style={ttLabel}>∠V (Va)</td>       <td style={ttVal}>{p.Va.toFixed(3)}°</td></tr>}
-                      {p.Pd != null && <tr><td style={ttLabel}>Load (Pd)</td>     <td style={ttVal}>{p.Pd.toFixed(2)} MW</td></tr>}
-                      {p.Qd != null && <tr><td style={ttLabel}>Load (Qd)</td>     <td style={ttVal}>{p.Qd.toFixed(2)} MVAR</td></tr>}
-                      {p.bus_type != null && <tr><td style={ttLabel}>Bus type</td>  <td style={ttVal}>{p.bus_type}</td></tr>}
-                      {p.area != null && <tr><td style={ttLabel}>Area</td>          <td style={ttVal}>{p.area}</td></tr>}
-                      {p.zone != null && <tr><td style={ttLabel}>Zone</td>          <td style={ttVal}>{p.zone}</td></tr>}
-                    </tbody>
-                  </table>
-                </div>
-              );
-            }
-
-            setTooltip({
-              position: { left: info.x + 12, top: info.y - 10 },
-              content,
-              hoveredCountyId: info.object.id,
-            });
-          },
+          onHover: (info) => setTooltip(getNetworkTooltip(info)),
           onClick: zoomToData,
           getFilterValue: getNetFilterValue,
           filterRange: netfiltervalue,
@@ -1362,36 +1361,7 @@
           getPosition: (d) => d.coordinates,
           getFillColor: fillGenColumnColor,
           getElevation: (d) => d.Pg * settings.genElevationScale,
-          onHover: (info) => {
-            if (!info?.object) return setTooltip(undefined);
-            const d = info.object;
-            const loading = d.Pcap > 0 ? ((d.Pg / d.Pcap) * 100).toFixed(1) : "—";
-            setTooltip({
-              position: { left: info.x + 12, top: info.y - 10 },
-              content: (
-                <div style={{ minWidth: 200, fontFamily: "Inter, system-ui, sans-serif" }}>
-                  <div style={ttHead}>
-                    {d.name ?? "Generator"}
-                  </div>
-                  <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
-                    <tbody>
-                      {d.type != null && <tr><td style={ttLabel}>Type</td>        <td style={ttVal}>{d.type}</td></tr>}
-                      {d.fuel != null && <tr><td style={ttLabel}>Fuel</td>        <td style={ttVal}>{d.fuel}</td></tr>}
-                      {d.bus != null && <tr><td style={ttLabel}>Bus</td>         <td style={ttVal}>{d.bus}</td></tr>}
-                      {d.area != null && <tr><td style={ttLabel}>Area</td>        <td style={ttVal}>{d.area}</td></tr>}
-                      {d.zone != null && <tr><td style={ttLabel}>Zone</td>        <td style={ttVal}>{d.zone}</td></tr>}
-                      <tr><td style={ttLabel}>Output (Pg)</td>   <td style={ttVal}><strong>{d.Pg != null ? d.Pg.toFixed(2) : "—"} MW</strong></td></tr>
-                      <tr><td style={ttLabel}>Capacity (Pcap)</td><td style={ttVal}><strong>{d.Pcap != null ? d.Pcap.toFixed(2) : "—"} MW</strong></td></tr>
-                      <tr><td style={ttLabel}>Loading</td>       <td style={ttVal}>{loading}%</td></tr>
-                      {d.Qg != null && <tr><td style={ttLabel}>Reactive (Qg)</td><td style={ttVal}>{d.Qg.toFixed(2)} MVAR</td></tr>}
-                      {d.Vg != null && <tr><td style={ttLabel}>Voltage (Vg)</td> <td style={ttVal}>{d.Vg.toFixed(4)} p.u.</td></tr>}
-                      {d.status != null && <tr><td style={ttLabel}>Status</td>       <td style={ttVal}>{d.status}</td></tr>}
-                    </tbody>
-                  </table>
-                </div>
-              ),
-            });
-          },
+          onHover: (info) => setTooltip(getGeneratorTooltip(info)),
           // onClick: zoomToData,
           getFilterValue: getGenFilterValue,
           filterRange: genfiltervalue,
@@ -1409,41 +1379,12 @@
           diskResolution: 50,
           radius: effectiveGenRadius,
           elevationScale: 1,
-          pickable: true,
+          pickable: genlayercapactive,
           visible: genlayercapactive,
           getPosition: (d) => d.coordinates,
           getFillColor: fillGenColumnColorCap,
           getElevation: (d) => d.Pcap * settings.genElevationScale,
-          onHover: (info) => {
-            if (!info?.object) return setTooltip(undefined);
-            const d = info.object;
-            const loading = d.Pcap > 0 ? ((d.Pg / d.Pcap) * 100).toFixed(1) : "—";
-            setTooltip({
-              position: { left: info.x + 12, top: info.y - 10 },
-              content: (
-                <div style={{ minWidth: 200, fontFamily: "Inter, system-ui, sans-serif" }}>
-                  <div style={ttHead}>
-                    {d.name ?? "Generator"}
-                  </div>
-                  <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
-                    <tbody>
-                      {d.type != null && <tr><td style={ttLabel}>Type</td>        <td style={ttVal}>{d.type}</td></tr>}
-                      {d.fuel != null && <tr><td style={ttLabel}>Fuel</td>        <td style={ttVal}>{d.fuel}</td></tr>}
-                      {d.bus != null && <tr><td style={ttLabel}>Bus</td>         <td style={ttVal}>{d.bus}</td></tr>}
-                      {d.area != null && <tr><td style={ttLabel}>Area</td>        <td style={ttVal}>{d.area}</td></tr>}
-                      {d.zone != null && <tr><td style={ttLabel}>Zone</td>        <td style={ttVal}>{d.zone}</td></tr>}
-                      <tr><td style={ttLabel}>Output (Pg)</td>   <td style={ttVal}><strong>{d.Pg != null ? d.Pg.toFixed(2) : "—"} MW</strong></td></tr>
-                      <tr><td style={ttLabel}>Capacity (Pcap)</td><td style={ttVal}><strong>{d.Pcap != null ? d.Pcap.toFixed(2) : "—"} MW</strong></td></tr>
-                      <tr><td style={ttLabel}>Loading</td>       <td style={ttVal}>{loading}%</td></tr>
-                      {d.Qg != null && <tr><td style={ttLabel}>Reactive (Qg)</td><td style={ttVal}>{d.Qg.toFixed(2)} MVAR</td></tr>}
-                      {d.Vg != null && <tr><td style={ttLabel}>Voltage (Vg)</td> <td style={ttVal}>{d.Vg.toFixed(4)} p.u.</td></tr>}
-                      {d.status != null && <tr><td style={ttLabel}>Status</td>       <td style={ttVal}>{d.status}</td></tr>}
-                    </tbody>
-                  </table>
-                </div>
-              ),
-            });
-          },
+          onHover: (info) => setTooltip(getGeneratorTooltip(info)),
           getFilterValue: getGenFilterValue,
           filterRange: genfiltervalue,
           extensions: filterExt,
@@ -1540,27 +1481,14 @@
         const layer_county_id = new GeoJsonLayer({
           id: "layer-1",
           data: "https://raw.githubusercontent.com/plotly/datasets/master/geojson-counties-fips.json",
-          pickable: true,
+          pickable: false,
           stroked: true,
           filled: true,
           visible: settings.showCountyBoundaries,
-          getFillColor: (f) =>
-            tooltip?.hoveredCountyId && (f.id || f.properties?.GEOID) === tooltip.hoveredCountyId
-              ? [255, 230, 120, 200]
-              : [255, 250, 200, 10],
+          getFillColor: [255, 250, 200, 10],
           getLineColor: hexToRgb(settings.countyBoundaryColor),
           getLineWidth: 1,
           lineWidthUnits: "pixels",
-          onHover: (info) => {
-            if (!info?.object) return setTooltip(undefined);
-            const p = info.object.properties || {};
-            const name = p.NAME || p.name || p.COUNTY || p.county || info.object.id;
-            setTooltip({
-              position: { left: info.x, top: info.y },
-              content: <div>{name}</div>,
-              hoveredCountyId: info.object.id,
-            });
-          },
         });
 
         const layer_states_id = new GeoJsonLayer({
@@ -1577,21 +1505,19 @@
         });
 
         const layers = [
-          layer_county_id,
-          layer_states_id,
+          ...(!schematic ? [layer_county_id, layer_states_id] : []),
           layer_zone,
           layer_area,
-          layer_county_load,
-          layer_county_voltage,
+          ...(!schematic ? [layer_county_load, layer_county_voltage] : []),
           layer_network,
           layer_flow_active,
           layer_flow_reactive,
           layer_generator_capacity,
           layer_generator_power,
-        // avoid depth fighting when generation tilts the camera
-        ].map((layer) => layer instanceof ColumnLayer ? layer : layer.clone({
-          parameters: { depthCompare: "always", depthWriteEnabled: false },
-        }));
+        // avoid depth fighting for flat layers when generation tilts the camera
+        ].map((layer) => layer instanceof GeoJsonLayer
+          ? layer.clone({ parameters: flatLayerParameters })
+          : layer);
 
         // ─── Generation chart data ────────────────────────────────────────────────
         const genmixlabels = ["Wind", "Solar", "Nuclear", "Natural Gas", "Hydro", "Coal", "Other"];
@@ -1622,7 +1548,7 @@
         // ─── Render ───────────────────────────────────────────────────────────────
         return (
           <div>
-            <div style={{ width: "100vw", height: "100vh" }}>
+            <div style={{ width: "100vw", height: "100vh" }} onPointerLeave={clearTooltip}>
               {/*
                 preserveDrawingBuffer={true} is required so toDataURL() works on the
                 WebGL canvas. Without it the buffer is cleared after each frame.
@@ -1652,8 +1578,8 @@
                     {label: "Nuclear", color: [255,0,0]}, {label: "Natural Gas", color: [255,165,0]},
                     {label: "Hydro", color: [28,163,236]}, {label: "Coal", color: [128,128,128]}, {label: "Other", color: [0,0,0]},
                   ]} />}
-                  {voltagelayeractive && <div style={{ marginTop: 8 }}><strong>Voltage (p.u.)</strong><div style={{ background: "linear-gradient(to right, red, #00ff00)", height: 10, marginTop: 4 }} /><div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span>0.9</span><span>1.1</span></div></div>}
-                  {loadlayeractive && <div style={{ marginTop: 8 }}>Load loss: darker red indicates higher loss (MW).</div>}
+                  {!schematic && voltagelayeractive && <div style={{ marginTop: 8 }}><strong>Voltage (p.u.)</strong><div style={{ background: "linear-gradient(to right, red, #00ff00)", height: 10, marginTop: 4 }} /><div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span>0.9</span><span>1.1</span></div></div>}
+                  {!schematic && loadlayeractive && <div style={{ marginTop: 8 }}>Load loss: darker red indicates higher loss (MW).</div>}
                 </details>
                 <NavigationControl position="top-left" />
                 <FullscreenControl position="top-left" />
@@ -1669,6 +1595,8 @@
 
                 <DeckOverlay
                   layers={layers}
+                  viewState={initialViewState}
+                  onHover={onDeckHover}
                   onClick={(info) => info?.object && console.log("Clicked:", info.object)}
                 />
               </Map>
@@ -1871,6 +1799,7 @@
                   </AccordionDetails>
                 </Accordion>
 
+                {!schematic && <>
                 {/* Load */}
                 <Accordion defaultExpanded={false}>
                   <AccordionSummary style={accordionSummaryStyle} expandIcon={<ArrowDropDownIcon />}>
@@ -1918,6 +1847,8 @@
                     </Typography>
                   </AccordionDetails>
                 </Accordion>
+
+                </>}
 
                 {/* Areas */}
                 <Accordion defaultExpanded={false}>
@@ -1980,32 +1911,158 @@
               flow={flow}
             />
 
-            {tooltip && (
-              <div className="tooltip" style={tooltip.position}>
-                {tooltip.content}
-              </div>
-            )}
+            {tooltip && <MapTooltip {...tooltip} />}
           </div>
         );
       }
 
       // ─── Tooltip helper ───────────────────────────────────────────────────────────
-      function getTooltipState(info) {
+      function MapTooltip({ position, content }) {
+        const ref = useRef(null);
+        useLayoutEffect(() => {
+          const element = ref.current;
+          function place() {
+            const { width, height } = element.getBoundingClientRect();
+            const left = position.left + width <= window.innerWidth - 8
+              ? position.left
+              : position.left - width - 24;
+            const top = position.top + height <= window.innerHeight - 8
+              ? position.top
+              : position.top - height - 12;
+            element.style.left = `${Math.max(8, Math.min(left, window.innerWidth - width - 8))}px`;
+            element.style.top = `${Math.max(8, Math.min(top, window.innerHeight - height - 8))}px`;
+          }
+          place();
+          window.addEventListener("resize", place);
+          return () => window.removeEventListener("resize", place);
+        }, [position, content]);
+        return <div ref={ref} className="tooltip" role="tooltip">{content}</div>;
+      }
+
+      function getNetworkTooltip(info) {
+        if (!info?.object) return undefined;
+        const p = info.object.properties;
+        const isLine = info.object.geometry.type === "LineString";
+
+        let content;
+        if (isLine) {
+          const ends = p.NAME?.split(" -- ");
+          const RATE_A = p.RATE_A > 0 ? p.RATE_A : 10000;
+          const pLoading = Math.abs(p.PF / RATE_A) * 100;
+          const qLoading = Math.abs(p.QF / RATE_A) * 100;
+          content = (
+            <div style={{ minWidth: 210, fontFamily: "Inter, system-ui, sans-serif" }}>
+              <div style={ttHead}>Transmission line</div>
+              <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
+                <tbody>
+                  {ends?.length === 2 ? (
+                    <>
+                      <tr><td style={ttLabel}>From substation</td><td style={ttVal}>{ends[0]}</td></tr>
+                      <tr><td style={ttLabel}>To substation</td><td style={ttVal}>{ends[1]}</td></tr>
+                    </>
+                  ) : p.NAME && <tr><td style={ttLabel}>Line name</td><td style={ttVal}>{p.NAME}</td></tr>}
+                  {p.F_BUS != null && p.T_BUS != null && <tr><td style={ttLabel}>Buses</td><td style={ttVal}>{p.F_BUS} → {p.T_BUS}</td></tr>}
+                  <tr><td style={ttLabel}>Voltage</td>      <td style={ttVal}>{p.KV != null ? `${p.KV} kV` : "—"}</td></tr>
+                  <tr><td style={ttLabel}>P from (PF)</td>  <td style={ttVal}>{p.PF != null ? `${p.PF.toFixed(2)} MW` : "—"}</td></tr>
+                  {p.PT != null && <tr><td style={ttLabel}>P to (PT)</td>    <td style={ttVal}>{p.PT.toFixed(2)} MW</td></tr>}
+                  <tr><td style={ttLabel}>Q from (QF)</td>  <td style={ttVal}>{p.QF != null ? `${p.QF.toFixed(2)} MVAR` : "—"}</td></tr>
+                  {p.QT != null && <tr><td style={ttLabel}>Q to (QT)</td>    <td style={ttVal}>{p.QT.toFixed(2)} MVAR</td></tr>}
+                  <tr><td style={ttLabel}>Rating (A)</td>   <td style={ttVal}>{p.RATE_A != null ? `${p.RATE_A} MW` : "—"}</td></tr>
+                  <tr><td style={ttLabel}>P loading</td>    <td style={{ ...ttVal, color: pLoading > 90 ? "#ff6b6b" : pLoading > 70 ? "#ffd93d" : "#6bffb8" }}>{pLoading.toFixed(1)}%</td></tr>
+                  {p.QF != null && p.RATE_A > 0 && <tr><td style={ttLabel}>Q loading</td><td style={ttVal}>{qLoading.toFixed(1)}%</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          );
+        } else {
+          const busIds = p.bus?.map((bus) => bus.BUS_I).filter((id) => id != null);
+          const kvList = Array.isArray(p.KVlevels) ? p.KVlevels.join(", ") : p.KVlevels;
+          content = (
+            <div style={{ minWidth: 200, fontFamily: "Inter, system-ui, sans-serif" }}>
+              <div style={ttHead}>Substation{p.NAME && ` · ${p.NAME}`}</div>
+              <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
+                <tbody>
+                  {busIds?.length > 0 && <tr><td style={ttLabel}>Buses</td><td style={ttVal}>{busIds.join(", ")}</td></tr>}
+                  <tr><td style={ttLabel}>Voltage level</td> <td style={ttVal}>{kvList != null ? `${kvList} kV` : "—"}</td></tr>
+                  <tr><td style={ttLabel}>|V| (Vm)</td>       <td style={ttVal}>{p.Vm != null ? `${p.Vm.toFixed(4)} p.u.` : "—"}</td></tr>
+                  {p.Va != null && <tr><td style={ttLabel}>∠V (Va)</td>       <td style={ttVal}>{p.Va.toFixed(3)}°</td></tr>}
+                  {p.Pd != null && <tr><td style={ttLabel}>Load (Pd)</td>     <td style={ttVal}>{p.Pd.toFixed(2)} MW</td></tr>}
+                  {p.Qd != null && <tr><td style={ttLabel}>Load (Qd)</td>     <td style={ttVal}>{p.Qd.toFixed(2)} MVAR</td></tr>}
+                  {p.bus_type != null && <tr><td style={ttLabel}>Bus type</td>  <td style={ttVal}>{p.bus_type}</td></tr>}
+                  {p.area != null && <tr><td style={ttLabel}>Area</td>          <td style={ttVal}>{p.area}</td></tr>}
+                  {p.zone != null && <tr><td style={ttLabel}>Zone</td>          <td style={ttVal}>{p.zone}</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+
+        return {
+          position: { left: info.x + 12, top: info.y - 10 },
+          content,
+        };
+      }
+
+      function getGeneratorTooltip(info) {
+        if (!info?.object) return undefined;
+        const { object: d, x, y } = info;
+        const loading = d.Pcap > 0 ? `${((d.Pg / d.Pcap) * 100).toFixed(1)}%` : "—";
+        return {
+          position: { left: x + 12, top: y - 10 },
+          content: (
+            <div style={{ fontFamily: "Inter, system-ui, sans-serif" }}>
+              <div style={ttHead}>Generation{d.name && ` · ${d.name}`}</div>
+              {d.units?.length > 0 && (
+                <ul className="generator-tooltip-units">
+                  {d.units.map((unit, index) => {
+                    const location = unit.bus == null ? "" : ` at bus ${unit.bus}`;
+                    const name = unit.name || `Generator ${unit.id ?? unit.ordinal}`;
+                    return <li key={index}>{name}{location}{unit.fuel ? ` · ${unit.fuel}` : ""}</li>;
+                  })}
+                </ul>
+              )}
+              <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
+                <tbody>
+                  <tr><td style={ttLabel}>Output (Pg)</td><td style={ttVal}>{d.Pg == null ? "—" : `${d.Pg.toFixed(2)} MW`}</td></tr>
+                  <tr><td style={ttLabel}>Capacity (Pcap)</td><td style={ttVal}>{d.Pcap == null ? "—" : `${d.Pcap.toFixed(2)} MW`}</td></tr>
+                  <tr><td style={ttLabel}>Loading</td><td style={ttVal}>{loading}</td></tr>
+                </tbody>
+              </table>
+            </div>
+          ),
+        };
+      }
+
+      function flowLocationName(location) {
+        if (location.children?.length) return location.name || "Substation cluster";
+        return location.name || location.id;
+      }
+
+      function getFlowTooltip(info) {
         if (!info?.object) return undefined;
         const { x, y, object } = info;
-        const position = { left: x, top: y };
+        const position = { left: x + 12, top: y - 10 };
+        const kind = info.layer.id === "layer-flow-reactive" ? "Reactive flow" : "Active flow";
 
         switch (object?.type) {
           case PickingType.LOCATION:
-            return { position, content: <div>{object.name}</div> };
+            return {
+              position,
+              content: (
+                <>
+                  <div style={ttHead}>{kind} {object.location.children?.length ? "cluster" : "substation"}</div>
+                  <div>{flowLocationName(object.location)}</div>
+                </>
+              ),
+            };
           case PickingType.FLOW:
             return {
               position,
               content: (
                 <>
-                  <div>{object.origin.id} → {object.dest.id}</div>
-                  <div>{object.count}</div>
-                  <div>{object.loading}</div>
+                  <div style={ttHead}>{kind}</div>
+                  <div>{flowLocationName(object.origin)} → {flowLocationName(object.dest)}</div>
+                  {Number.isFinite(object.flow?.loading) && <div>Loading {object.flow.loading.toFixed(1)}%</div>}
                 </>
               ),
             };
@@ -2206,6 +2263,7 @@
               return (
                 <App
                   caseId={d.caseId}
+                  schematic={d.schematic}
                   refdata={d.grid_data}
                   refflowdata={d.grid_flowdata}
                   refflowdata_reactive={d.grid_flowdata_reactive}

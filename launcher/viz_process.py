@@ -8,7 +8,12 @@ import sys
 import threading
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
+
+
+class ChatGridPreparationError(RuntimeError):
+    """Error representing a failure to prepare ChatGrid."""
 
 
 def warm_viz_cache(
@@ -17,10 +22,11 @@ def warm_viz_cache(
     """Prepare the selected case requested by the user."""
     deadline = time.monotonic() + timeout
     opener = build_opener(ProxyHandler({}))
+    address = urlsplit(base_url).netloc
     while True:
         if process.poll() is not None:
             raise RuntimeError(
-                "Visualization server exited. Check its logs and whether port 8085 is in use."
+                f"Visualization server exited. Check its logs and whether {address} is in use."
             )
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -37,7 +43,7 @@ def warm_viz_cache(
             continue
         if health.get("instance") != instance:
             raise RuntimeError(
-                "A different visualization server is using port 8085. Stop it before launching this server."
+                f"A different visualization server is using {address}. Stop it or select a different port."
             )
         break
 
@@ -63,10 +69,12 @@ def warm_viz_cache(
                 f"Visualization preparation failed (HTTP {error.code}). Check the server logs."
             ) from error
         if failure.get("map") == "ready":
-            message = f"Map prepared, but ChatGrid preparation failed: {failure['chatgrid']['error']}"
-        else:
-            message = failure.get("error", "Visualization preparation failed.")
-        raise RuntimeError(message) from error
+            raise ChatGridPreparationError(
+                f"ChatGrid preparation failed: {failure['chatgrid']['error']}"
+            ) from error
+        raise RuntimeError(
+            failure.get("error", "Visualization preparation failed.")
+        ) from error
     except (OSError, URLError) as error:
         if process.poll() is not None:
             raise RuntimeError(
@@ -83,7 +91,7 @@ def warm_viz_cache(
 
 
 def start_viz_server(command, *, cwd, env):
-    """Start a supervisor with a pipe held open by the ExaGO launcher."""
+    """Start a supervisor with a pipe held open by the launcher."""
     return subprocess.Popen(
         [sys.executable, os.path.abspath(__file__), *command],
         stdin=subprocess.PIPE,

@@ -175,6 +175,7 @@ def hulls(data, key):
 def prepare_map(source, references):
     validate_case(source)
     data = copy.deepcopy(source)
+    schematic = data.get("schematic") is True
     grid = collection(
         [
             f
@@ -196,9 +197,10 @@ def prepare_map(source, references):
             bus_type=buses[0].get("BUS_TYPE"),
             countyname="",
         )
-        for index in sorted(
-            references.index.query(shape(point["geometry"]), predicate="covered_by")
-        ):
+        matches = []
+        if not schematic:
+            matches = references.index.query(shape(point["geometry"]), predicate="covered_by")
+        for index in sorted(matches):
             index = int(index)
             if index not in counties:
                 county = copy.deepcopy(references.counties[index])
@@ -262,9 +264,10 @@ def prepare_map(source, references):
     }
     for point in points:
         p, coords = point["properties"], point["geometry"]["coordinates"]
-        pg, capacity, fuel, count = 0, 0, "other", 0
+        pg, capacity, fuel = 0, 0, "other"
+        units = []
         for bus in p["bus"]:
-            for gen in bus.get("gen", []):
+            for ordinal, gen in enumerate(bus.get("gen", []), start=1):
                 power, cap = (
                     gen["GEN_STATUS"] * gen["PG"],
                     gen["GEN_STATUS"] * gen["PMAX"],
@@ -275,8 +278,14 @@ def prepare_map(source, references):
                 category = fuel if fuel in COLORS else "other"
                 totals[f"Pg{category}"] += power
                 totals[f"Pg{category}cap"] += cap
-                count += 1
-        if count:
+                units.append({
+                    "bus": gen.get("GEN_BUS", bus.get("BUS_I")),
+                    "name": gen.get("GEN_NAME") or gen.get("NAME"),
+                    "id": gen.get("GEN_ID"),
+                    "ordinal": ordinal,
+                    "fuel": gen.get("GEN_FUEL"),
+                })
+        if units:
             gens.append(
                 {
                     "coordinates": coords,
@@ -286,6 +295,7 @@ def prepare_map(source, references):
                     "color": COLORS.get(fuel, "black"),
                     "fuel": fuel,
                     "name": p["NAME"],
+                    "units": units,
                     "countyname": p["countyname"],
                 }
             )
@@ -300,6 +310,7 @@ def prepare_map(source, references):
     }
     bounds = collection_bounds(grid)
     return {
+        "schematic": schematic,
         "grid_data": grid,
         "areas": hulls(data, "areas"),
         "zones": hulls(data, "zones"),

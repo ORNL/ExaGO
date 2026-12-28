@@ -448,7 +448,7 @@ agentigrid/
 ### 6.2 Dependencies (launcher/requirements.txt)
 
 ```
-streamlit>=1.30.0
+streamlit>=1.56.0
 plotly>=5.18.0
 kaleido>=0.2.1        # For Plotly static image export (used in PDF)
 reportlab>=4.0

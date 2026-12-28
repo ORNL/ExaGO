@@ -96,6 +96,13 @@ class TestParseACTIVSg200:
 @pytest.mark.skipif(not _has_test_file, reason="case_ACTIVSg200.m not in data/exago/examples/")
 class TestRoundTrip:
 
+    def test_exago_fuel_terminator(self, tmp_path):
+        """A semicolon is required for proper fuel termination."""
+        case = tmp_path / "case.m"
+        write_matpower(parse_matpower(ACTIVSG200), case)
+        fuel = case.read_text().split("mpc.genfuel = {", 1)[1]
+        assert fuel.split("}", 1)[1].startswith(";")
+
     def test_parse_write_parse(self):
         """Parse → write → parse must produce identical numerical data."""
         net1 = parse_matpower(ACTIVSG200)
