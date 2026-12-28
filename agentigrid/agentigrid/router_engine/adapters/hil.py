@@ -61,6 +61,16 @@ class HilAdapter(ToolAdapter):
         self._used = False
 
     # ------------------------------------------------------------------
+    def settings(self) -> dict:
+        from agentigrid.router_engine.provenance import settings_dict
+        return settings_dict(self._settings)
+
+    def input_files(self) -> list[tuple[Optional[Path], str]]:
+        files = [(self._model, "Typhoon schematic (.tse)")]
+        if self._settings.compiled_model is not None:
+            files.append((self._settings.compiled_model, "Typhoon compiled model"))
+        return files
+
     def ready(self) -> Optional[str]:
         if self._net is None:
             if not self._model.exists():

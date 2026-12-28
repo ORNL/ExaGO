@@ -45,6 +45,15 @@ class ExagoAdapter(ToolAdapter):
         self._binaries = binaries          # application -> binary
         self._timeout = timeout
 
+    def settings(self) -> dict:
+        from agentigrid.router_engine.provenance import commit
+        any_bin = next(iter(self._binaries.values()), None)
+        return {"binaries": {a: str(b) for a, b in sorted(self._binaries.items())},
+                "commit": commit(any_bin), "timeout_s": self._timeout}
+
+    def input_files(self) -> list[tuple[Optional[Path], str]]:
+        return [(self._case, "ExaGO case (MATPOWER)")]
+
     def ready(self) -> Optional[str]:
         if not self._case.exists():
             return f"ExaGO case {self._case} does not exist"
@@ -129,26 +138,36 @@ ExaGO modification commands:
         solved = run_dir / STEADY_STATE_APPS[app]
         solved.unlink(missing_ok=True)
         t0 = time.monotonic()
-        res = subprocess.run([str(self._binaries[app]), "-netfile", str(netfile), "-save_output", "-print_output"],
-                             cwd=run_dir, capture_output=True, text=True, timeout=self._timeout)
         stdout = run_dir / f"{app}_stdout.txt"
-        stdout.write_text(res.stdout + res.stderr)
-        out = res.stdout
-        converged = ("CONVERGED" in out and "DID NOT CONVERGE" not in out.upper()
-                     and res.returncode == 0 and solved.exists())
+        timed_out = False
+        try:
+            res = subprocess.run([str(self._binaries[app]), "-netfile", str(netfile), "-save_output",
+                                  "-print_output"], cwd=run_dir, capture_output=True, text=True,
+                                 timeout=self._timeout)
+            out = res.stdout
+            stdout.write_text(res.stdout + res.stderr)
+            converged = ("CONVERGED" in out and "DID NOT CONVERGE" not in out.upper()
+                         and res.returncode == 0 and solved.exists())
+        except subprocess.TimeoutExpired as exc:
+            timed_out = True
+            out = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            stdout.write_text(out + f"\n(timed out after {self._timeout:g} s)\n")
+            converged = False
         iters = next((l.split()[-1] for l in out.splitlines() if l.startswith("Number of iterations")), None)
         iters = int(iters) if iters and iters.isdigit() else None
-        cmd_list = [c for c in raw_cmds]
+        cmd_list = raw_cmds                 # the commands as the LLM gave them (checked above)
         record = {"exago": {"application": app, "network": str(netfile), "solved": str(solved),
-                            "stdout": str(stdout), "converged": converged, "iterations": iters,
+                            "stdout": str(stdout), "converged": converged, "timed_out": timed_out,
+                            "iterations": iters,
                             "from": what_from, "commands": cmd_list,
                             "applied": [r for _, r in report.applied] if report else []},
                   "elapsed_s": time.monotonic() - t0}
         if not converged:
-            text = (f"ExaGO {app.upper()} on {label} (from {what_from}) DID NOT CONVERGE "
+            why = f"TIMED OUT after {self._timeout:g} s" if timed_out else "DID NOT CONVERGE"
+            text = (f"ExaGO {app.upper()} on {label} (from {what_from}) {why} "
                     f"(console output: {stdout}). The study stops here.")
-            return ActionResult(text=text, verdict=f"ExaGO: DID NOT CONVERGE ({label})",
-                                stop=f"ExaGO did not converge ({label})", record=record)
+            return ActionResult(text=text, verdict=f"ExaGO: {why} ({label})",
+                                stop=f"ExaGO {why.lower()} ({label})", record=record)
         state = store.add(SteadyState(sid, "exago", app, str(label), netfile, solved, run_dir,
                                       parent.sid if parent else None, cmd_list, solved_metrics(solved), iters))
         m = state.metrics

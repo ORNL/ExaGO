@@ -141,11 +141,8 @@ class GridkitAgentLoop:
             self._journal = GridkitJournal(goal, case_file, session_dir)
             session = GridkitSession(goal=goal, case_file=case_file, session_dir=session_dir)
         self._session = session
-        self._journal.llm_settings = collect_llm_settings(self._cfg.llm, self._backend)
-        self._journal.damping_in_verdict = self._settings.damping_in_verdict
+        self._record_settings()
         opts = self._settings.check_options
-        if not opts.is_default():
-            self._journal.check_options = opts.to_dict()
         self._print(format_llm_settings(self._journal.llm_settings))
         if not self._settings.damping_in_verdict:
             self._print(f"[Session] {info_label('damping', opts)} (gridkit.damping_in_verdict: false)")
@@ -338,9 +335,18 @@ class GridkitAgentLoop:
         self._case_name = self._emap.get("case_name") or case_file.stem
         self._session_dir = session_dir
         self._journal = GridkitJournal(goal, case_file, session_dir)
+        self._record_settings()
         self._session = GridkitSession(goal=goal, case_file=case_file, session_dir=session_dir)
         self._starts = {}
         self._screen_cache = {}
+
+    def _record_settings(self) -> None:
+        """The settings that decide the results, into the journal (own loop and router)."""
+        self._journal.llm_settings = collect_llm_settings(self._cfg.llm, self._backend)
+        self._journal.damping_in_verdict = self._settings.damping_in_verdict
+        opts = self._settings.check_options
+        if not opts.is_default():
+            self._journal.check_options = opts.to_dict()
 
     def use_steady_state(self, source: SteadyStateSource, iteration: int, name: str) -> tuple[bool, str]:
         """Make *source* the operating point of the next fault screens (start_from

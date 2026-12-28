@@ -15,6 +15,7 @@ from agentigrid.backends.base import LLMResponse
 logger = logging.getLogger("agentigrid.token_usage")
 
 # Phase names, in display order.
+#   tool_selection        router turn 0: the tools and cases chosen from the goal
 #   objective_extraction  objectives read from the initial goal
 #   search                every call inside the iteration loop (incl. explore/select,
 #                         the 'analyze' fallback and retries after parse failures)
@@ -22,7 +23,7 @@ logger = logging.getLogger("agentigrid.token_usage")
 #   steering              objectives read from a steering directive
 #   report                analysis regenerated for a report from a saved journal
 #   other                 anything else
-PHASES = ("objective_extraction", "search", "analysis", "steering", "report", "other")
+PHASES = ("tool_selection", "objective_extraction", "search", "analysis", "steering", "report", "other")
 
 TOKEN_USAGE_VERSION = 2     # 2: reasoning / provider-total / billable-output fields
 

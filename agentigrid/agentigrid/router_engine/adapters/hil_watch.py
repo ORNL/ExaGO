@@ -84,6 +84,7 @@ class HilWatchAdapter(ToolAdapter):
     synonyms = "hardware in the loop, HIL, Typhoon, real-time simulator, the hardware, the simulation"
     actions = ("hil_start", "wait", "close_tie")
     standalone = True              # works without ExaGO steady states
+    watch = True                   # a watch session (its own prompt and overall line)
 
     def __init__(self, model: Path, settings: HilSettings, scenario: WatchScenario,
                  device: HilDevice | None = None, network: HilNetwork | None = None,
@@ -106,6 +107,16 @@ class HilWatchAdapter(ToolAdapter):
         self._open = False
 
     # ------------------------------------------------------------------
+    def settings(self) -> dict:
+        from agentigrid.router_engine.provenance import settings_dict
+        return {**settings_dict(self._settings), "scenario": settings_dict(self._sc)}
+
+    def input_files(self) -> list[tuple[Optional[Path], str]]:
+        files = [(self._model, "Typhoon schematic (.tse)")]
+        if self._settings.compiled_model is not None:
+            files.append((self._settings.compiled_model, "Typhoon compiled model"))
+        return files
+
     def ready(self) -> Optional[str]:
         if self._net is None:
             if not self._model.exists():

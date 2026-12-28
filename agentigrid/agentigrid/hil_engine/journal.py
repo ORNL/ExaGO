@@ -33,6 +33,8 @@ class HilJournal:
         self.session_dir = session_dir
         self.entries: list[JournalEntry] = []
         self.token_usage: dict | None = None
+        self.termination_reason: str | None = None   # set before export
+        self.llm_events: list[dict] = []         # failed LLM call attempts (backends/retry.py)
 
     def add(self, entry: JournalEntry) -> JournalEntry:
         self.entries.append(entry)
@@ -55,6 +57,8 @@ class HilJournal:
             "goal": self.goal,
             "model": str(self.model),
             "session_dir": str(self.session_dir),
+            "termination_reason": self.termination_reason,
+            "llm_events": self.llm_events,
             "entries": [asdict(e) for e in self.entries],
             **({"token_usage": self.token_usage} if self.token_usage is not None else {}),
         }

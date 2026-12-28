@@ -16,6 +16,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `llm.temperature: null` (no temperature sent); usage details per call (reasoning tokens, provider
   total, billable output; Gemini's thinking tokens derived from `total_tokens`); every journal
   records the run's `llm_settings` (incl. package versions and the Ollama model digest).
+- Router (`--tool router`) takes the goal only: at turn 0 the LLM chooses the tools, their
+  cases (from the goal, else from `cases_dir` per tool in the config) and the session mode
+  (`Is_steady`, `Is_transient`, `Is_chained`, combinations; `Is_HIL` for watch). The code
+  checks the choice: tool available, case of the right type with a starting state,
+  replacement of the same kind, mode matching the tools; else `cannot_run` (exit 1).
+- Router backends: ExaGO, GridKit phasor, GridKit EMT, ParaEMT, Typhoon HIL and DPsim
+  (structure only), found from the configured paths only (`router_engine/registry.py`).
+  EMT tools share one event and result format (`agentigrid/emt`); ParaEMT runs through
+  a wrapper on our side (a temporary patch, checked against the verified commits) that
+  refuses models ParaEMT does not have.
+- Router system and analysis prompts rebuilt by mode, with one common protocol; the EMT
+  verdict text is a placeholder (`__PLACEHOLDER_FOR_SELMA__`).
+- Router and HIL loops use the shared LLM retry (`llm.retry`); router journals record
+  the LLM, router and tool settings, failed LLM attempts and input files with SHA-256.
 
 ## [2.1]
 

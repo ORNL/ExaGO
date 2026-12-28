@@ -37,6 +37,16 @@ class GridkitAdapter(ToolAdapter):
         self._current: Optional[int] = None    # steady state the loop starts from now
         self._opened = False
 
+    def settings(self) -> dict:
+        from agentigrid.router_engine.provenance import commit, settings_dict
+        s = self._settings
+        return {**settings_dict(s), "dynamic_simulation": str(s.dynamic_simulation),
+                "check_options": settings_dict(s.check_options),
+                "info_checks": sorted(s.info_checks), "commit": commit(s.dynamic_simulation)}
+
+    def input_files(self) -> list[tuple[Optional[Path], str]]:
+        return [(self._case, "GridKit case (.case.json)")]
+
     def ready(self) -> Optional[str]:
         if not self._case.exists():
             return f"GridKit case {self._case} does not exist"

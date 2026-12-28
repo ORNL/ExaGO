@@ -170,6 +170,7 @@ def test_watch_prompt_has_no_exago_and_no_objectives_call(tmp_path):
     session, journal, backend, _ = _run(tmp_path, GOOD)
     system = backend.prompts[0][0]
     assert "HOW A WATCH SESSION WORKS" in system and "exago_solve" not in system
+    assert "MODE Is_HIL" in system and "__PLACEHOLDER_FOR_SELMA__" not in system
     assert "Lines (bus-bus, no switch): 1-2" in system and "18-33" not in system.split("Lines (bus-bus")[1].splitlines()[0]
     phases = [c["phase"] for c in journal["token_usage"]["per_call"]]
     assert "objective_extraction" not in phases and phases[-1] == "analysis"

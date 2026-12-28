@@ -8,18 +8,22 @@ A close_tie study always starts from a clean radial start (all ties open, set
 before the start), so every study sees the same network before its tie is closed.
 With ``start_from: latest_steady_state`` the readings are compared with the most
 recent ExaGO solution (see from_exago.py), the same lookup GridKit uses.
+
+LLM calls use the shared retry (``llm.retry``, backends/retry.py), as the ExaGO and
+GridKit loops do: a terminal API error ends the session as ``api_error`` (exit 3) or
+``quota_exhausted`` (exit 4).
 """
 
 from __future__ import annotations
 
 import logging
-import re
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
+from agentigrid.backends.retry import LLMCallFailed, complete_with_retry
 from agentigrid.config import AppConfig
 from agentigrid.gridkit_engine.from_exago import goal_wants_steady_state
 from agentigrid.hil_engine.check import study_result
@@ -41,7 +45,6 @@ from agentigrid.token_usage import TokenLedger
 logger = logging.getLogger("agentigrid.hil_engine.agent_loop")
 
 _MAX_CONSECUTIVE_PARSE_FAILURES = 3
-_BACKEND_ERROR_RE = re.compile(r"^(\w+ API error:|Cannot connect to Ollama)")
 
 
 @dataclass
@@ -66,7 +69,8 @@ def _reading_dict(r: BusReading) -> dict:
 
 class HilAgentLoop:
     def __init__(self, cfg: AppConfig, settings: HilSettings | None = None, backend=None,
-                 device: HilDevice | None = None, quiet: bool = False):
+                 device: HilDevice | None = None, quiet: bool = False,
+                 sleep: Callable[[float], None] = time.sleep):
         self._cfg = cfg
         self._settings = settings or HilSettings.from_config(cfg)
         if backend is None:
@@ -75,6 +79,7 @@ class HilAgentLoop:
         self._backend = backend
         self._device = device          # built in run() when not given (needs the network)
         self._quiet = quiet
+        self._sleep = sleep                # waits between LLM retries (tests pass a fake)
         self._cache: dict[tuple, str] = {}
         self._exago: Optional[tuple[ExagoState, Optional[ExagoState]]] = None
 
@@ -141,18 +146,21 @@ class HilAgentLoop:
                 user_prompt = self._user_prompt(latest, feedback, iteration)
                 feedback = None
                 self._print(f"[Iter {iteration}] Asking {self._backend.name()} ({self._cfg.llm.model})...")
-                response = self._backend.complete(system_prompt, user_prompt)
-                session.token_ledger.record("search", response, iteration,
-                                            prompt_chars=len(system_prompt) + len(user_prompt))
+                try:
+                    response = self._llm(session, system_prompt, user_prompt, iteration)
+                except LLMCallFailed as exc:
+                    session.termination_reason = exc.termination     # api_error / quota_exhausted
+                    session.error = exc.message
+                    self._journal.add(JournalEntry(iteration, "error", f"LLM call failed ({exc.termination})",
+                                                   result_text=exc.message))
+                    msg = (f"[LLM] Session ended: {exc.termination} after {exc.attempts} attempt(s): "
+                           f"{exc.message[:300]}")
+                    print(msg, flush=True)          # always, also with --quiet
+                    logger.warning(msg)
+                    break
                 session.total_prompt_tokens = session.token_ledger.total_prompt
                 session.total_completion_tokens = session.token_ledger.total_completion
                 data = response.json_data
-                if data is None and _BACKEND_ERROR_RE.match(response.raw_text or ""):
-                    session.termination_reason = "llm_error"
-                    session.error = response.raw_text.strip()
-                    self._journal.add(JournalEntry(iteration, "error", "LLM call failed",
-                                                   result_text=session.error))
-                    break
                 if data is None:
                     parse_failures += 1
                     self._journal.add(JournalEntry(iteration, "error", "reply was not JSON",
@@ -185,6 +193,21 @@ class HilAgentLoop:
         return session
 
     # ------------------------------------------------------------------
+    def _llm(self, session: HilSession, system: str, user: str, iteration: int):
+        """One LLM call with the shared retry (llm.retry): failed attempts go to the
+        journal's llm_events, tokens of the answer only to the ledger. Raises
+        LLMCallFailed on a terminal error."""
+        def on_event(event: dict) -> None:
+            self._journal.llm_events.append({"phase": "search", "iteration": iteration, **event})
+            if event["outcome"] == "retry":
+                self._print(f"[LLM] search call failed ({event['error_kind']}): {event['error'][:160]} "
+                            f"- retry in {event['wait_s']:g} s")
+
+        response = complete_with_retry(self._backend, system, user, self._cfg.llm.retry,
+                                       on_event=on_event, sleep=self._sleep)
+        session.token_ledger.record("search", response, iteration, prompt_chars=len(system) + len(user))
+        return response
+
     def _base_text(self, r: BusReading) -> str:
         vmin = min(self._net.buses, key=lambda b: r.volts[b])
         vmax = max(self._net.buses, key=lambda b: r.volts[b])
@@ -320,6 +343,7 @@ class HilAgentLoop:
     @log_scope(logger, "HIL finalization")
     def _finalize(self, session: HilSession) -> HilSession:
         self._journal.token_usage = session.token_ledger.to_dict()
+        self._journal.termination_reason = session.termination_reason
         session.journal_path = self._journal.export_json()
         print()
         print("=" * 60)

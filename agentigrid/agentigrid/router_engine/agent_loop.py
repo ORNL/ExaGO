@@ -18,6 +18,17 @@ final answer in full), ``llm_transcript.txt`` / ``.jsonl`` (every LLM call: the 
 it was given and its reply, word for word), ``analysis.txt`` (the final engineering
 analysis), ``summary.txt`` (one row per action and the overall verdict),
 ``system_prompt.txt`` and each tool's own files.
+
+Tool selection (turn 0): with ``offers`` (selection.py) instead of ready-made adapters,
+the LLM first chooses the tools and their cases from the goal, replaces a tool the goal
+asks for that is not available by one of the same kind, or stops with cannot_run
+(``no_capable_tool``) when no available tool can do what the goal needs.
+
+LLM calls use the shared retry (``llm.retry``, backends/retry.py), as the ExaGO and
+GridKit loops do: transient errors are retried, and a terminal API error ends the
+session as ``api_error`` (exit 3) or ``quota_exhausted`` (exit 4). The journal records
+what is needed to repeat the session: the LLM settings, every failed LLM attempt,
+each tool's settings (with its commit) and the input files with their SHA-256.
 """
 
 from __future__ import annotations
@@ -25,16 +36,23 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
+from agentigrid.backends.retry import EXIT_CODES, LLMCallFailed, complete_with_retry
 from agentigrid.config import AppConfig
 from agentigrid.exago_engine.objective_parser import build_objective_extraction_prompt, parse_objective_extraction
+from agentigrid.llm_settings import collect_llm_settings, format_llm_settings
 from agentigrid.logging_setup import log_scope
 from agentigrid.prompts.router import build_analysis_prompt, build_system_prompt
+from agentigrid.prompts.router.system_prompt import HIL
 from agentigrid.router_engine.adapters.base import ActionResult, Context, ToolAdapter
+from agentigrid.router_engine.provenance import file_records
+from agentigrid.router_engine.selection import (Offer, Selection, build_selection_prompt, check_selection,
+                                                mode_from)
 from agentigrid.router_engine.state import METRICS, Objective, StateStore
 from agentigrid.token_usage import TokenLedger
 
@@ -43,7 +61,7 @@ logger = logging.getLogger("agentigrid.router_engine.agent_loop")
 DEFAULT_MAX_TURNS = 20
 _MAX_CONSECUTIVE_PARSE_FAILURES = 3
 _MAX_CONSECUTIVE_REFUSALS = 3       # replies refused in a row before the session stops
-_BACKEND_ERROR_RE = re.compile(r"^(\w+ API error:|Cannot connect to Ollama)")
+_MAX_SELECTION_TRIES = 3            # turn-0 tool selection replies before the session stops
 _DECISIONS = ("proceed", "stop")
 # A goal that asks to go on after a failed comparison or check.
 _CONTINUE_ON_FAIL_RE = re.compile(
@@ -70,13 +88,26 @@ class RouterSession:
     token_ledger: TokenLedger = field(default_factory=TokenLedger)
     rows: list[dict] = field(default_factory=list)          # summary.txt
     checks: list[tuple[str, bool]] = field(default_factory=list)   # (what, passed)
+    selection: Optional[dict] = None      # turn 0: tools, cases, replacements, mode (or cannot_run)
+    mode: str = ""                        # the session's mode (prompts/router MODES)
 
 
 class RouterAgentLoop:
-    def __init__(self, cfg: AppConfig, adapters: list[ToolAdapter], max_turns: int = DEFAULT_MAX_TURNS,
-                 workdir: Path | None = None, backend=None, quiet: bool = False):
+    def __init__(self, cfg: AppConfig, adapters: Optional[list[ToolAdapter]] = None,
+                 max_turns: int = DEFAULT_MAX_TURNS, workdir: Path | None = None, backend=None,
+                 quiet: bool = False, sleep: Callable[[float], None] = time.sleep,
+                 offers: Optional[list[Offer]] = None,
+                 adapter_factory: Optional[Callable[[Selection], list[ToolAdapter]]] = None):
+        """Give either *adapters* (tools chosen beforehand) or *offers* and *adapter_factory*
+        (the LLM chooses the tools at turn 0; selection.catalog / selection.make_adapters)."""
+        if (adapters is None) == (offers is None):
+            raise ValueError("give either adapters or offers")
+        if offers is not None and adapter_factory is None:
+            raise ValueError("offers need an adapter_factory")
         self._cfg = cfg
-        self._offered = adapters
+        self._offered = adapters or []
+        self._offers = offers
+        self._factory = adapter_factory
         self._max_turns = max_turns
         self._workdir = Path(workdir) if workdir else Path(cfg.output.workdir) / "router"
         if backend is None:
@@ -84,6 +115,7 @@ class RouterAgentLoop:
             backend = create_backend(cfg.llm)
         self._backend = backend
         self._quiet = quiet
+        self._sleep = sleep                    # waits between LLM retries (tests pass a fake)
 
     def _print(self, msg: str) -> None:
         if not self._quiet:
@@ -110,11 +142,16 @@ class RouterAgentLoop:
         self._watch = False
         self._attention: list[str] = []
         self._tools: list[ToolAdapter] = []
+        self._llm_events: list[dict] = []           # failed LLM attempts (backends/retry.py)
+        self._replacements: list[dict] = []
+        self._selected_mode = ""           # the mode chosen at turn 0
+        self._mode = ""                    # the mode of the tools that started
+        self._llm_settings = collect_llm_settings(self._cfg.llm, self._backend)
         session = RouterSession(goal=goal, session_dir=self._dir, log_path=self._log,
                                 transcript_path=self._transcript)
         self._session = session
         self._write_log(f"AgentiGrid router session {stamp}\nGoal: {goal}\n"
-                        f"LLM: {self._cfg.llm.backend} ({self._cfg.llm.model})\nTurn limit: {self._max_turns}")
+                        f"{format_llm_settings(self._llm_settings)}\nTurn limit: {self._max_turns}")
         try:
             self._run(session)
         except Exception as exc:
@@ -137,8 +174,17 @@ class RouterAgentLoop:
         return session
 
     def _call(self, phase: str, turn: int, system_prompt: str, user_prompt: str, system_name: str):
-        """One LLM call, recorded word for word in the transcript."""
-        response = self._backend.complete(system_prompt, user_prompt)
+        """One LLM call with the shared retry (llm.retry), recorded word for word in the
+        transcript. Failed attempts go to the journal's llm_events, tokens of the answer
+        only to the ledger. Raises LLMCallFailed on a terminal error."""
+        def on_event(event: dict) -> None:
+            self._llm_events.append({"phase": phase, "turn": turn, **event})
+            if event["outcome"] == "retry":
+                self._print(f"[LLM] {phase} call failed ({event['error_kind']}): {event['error'][:160]} "
+                            f"- retry in {event['wait_s']:g} s")
+
+        response = complete_with_retry(self._backend, system_prompt, user_prompt, self._cfg.llm.retry,
+                                       on_event=on_event, sleep=self._sleep)
         self._session.token_ledger.record(phase, response, turn, prompt_chars=len(system_prompt) + len(user_prompt))
         self._calls += 1
         rec = {"call": self._calls, "phase": phase, "turn": turn, "system_prompt": system_name,
@@ -155,17 +201,32 @@ class RouterAgentLoop:
         return response
 
     def _run(self, session: RouterSession) -> None:
+        if self._offers is not None:
+            adapters = self._select(session)
+            if adapters is None:
+                return
+            self._offered = adapters
+        not_ready: list[str] = []
         for t in self._offered:
             why = t.ready()
             if why:
                 self._print(f"[Session] {t.title}: not available ({why})")
                 self._add(0, "tool", f"{t.name} not available", result_text=why)
+                not_ready.append(f"{t.name}: {why}")
                 continue
             t.start(self._dir, self._goal, self._quiet)
             self._tools.append(t)
         session.tools = [t.name for t in self._tools]
-        self._watch = not any(t.name == "exago" for t in self._tools)
-        if self._watch and not any(getattr(t, "standalone", False) for t in self._tools):
+        self._has_exago = any(t.name == "exago" for t in self._tools)
+        # Watch session: a tool that watches a running simulation (HIL watch). Standalone
+        # tools (EMT) start from their own case and need no ExaGO steady state.
+        self._watch = any(getattr(t, "watch", False) for t in self._tools)
+        if not self._tools:
+            session.termination_reason = "not_run"
+            session.overall_verdict = ("OVERALL VERDICT: NOT RUN — no tool could be started: "
+                                       + ("; ".join(not_ready) or "no tool given") + ".")
+            return
+        if not self._has_exago and not any(getattr(t, "standalone", False) for t in self._tools):
             session.termination_reason = "not_run"
             session.overall_verdict = "OVERALL VERDICT: NOT RUN — no ExaGO case: the tools work from ExaGO steady states."
             return
@@ -173,10 +234,21 @@ class RouterAgentLoop:
         self._print(f"[Session] Tools: {', '.join(t.title for t in self._tools)} -> {self._dir}")
         self._add(0, "tools", ", ".join(session.tools),
                   result_text="\n".join(f"{t.name}: {t.title}" for t in self._tools))
-        if not self._watch and not self._objectives(session):
+        self._mode = HIL if self._watch else mode_from(
+            self._has_exago,
+            any(t.name != "exago" and not getattr(t, "standalone", False) for t in self._tools),
+            any(getattr(t, "standalone", False) for t in self._tools))
+        session.mode = self._mode
+        if self._selected_mode and self._selected_mode != self._mode:
+            # A chosen tool could not start: the prompt follows the tools that did.
+            msg = (f"mode {self._selected_mode} chosen, {self._mode} used: "
+                   + ("; ".join(not_ready) or "the started tools differ"))
+            self._print(f"[Session] {msg}")
+            self._add(0, "mode", msg)
+        if self._has_exago and not self._watch and not self._objectives(session):
             return
         system_prompt = build_system_prompt([(t.title, t.synonyms, t.card()) for t in self._tools],
-                                            watch=self._watch)
+                                            mode=self._mode)
         (self._dir / "system_prompt.txt").write_text(system_prompt)
         latest: Optional[str] = None
         feedback: Optional[str] = None
@@ -187,13 +259,12 @@ class RouterAgentLoop:
                 user_prompt = self._user_prompt(latest, feedback, turn)
                 feedback = None
                 self._print(f"[Turn {turn}] Asking {self._backend.name()} ({self._cfg.llm.model})...")
-                response = self._call("search", turn, system_prompt, user_prompt, "system_prompt.txt")
-                data = response.json_data
-                if data is None and _BACKEND_ERROR_RE.match(response.raw_text or ""):
-                    session.termination_reason = "llm_error"
-                    session.error = response.raw_text.strip()
-                    self._add(turn, "error", "LLM call failed", result_text=session.error)
+                try:
+                    response = self._call("search", turn, system_prompt, user_prompt, "system_prompt.txt")
+                except LLMCallFailed as exc:
+                    self._llm_failed(session, turn, exc)
                     break
+                data = response.json_data
                 if data is None:
                     parse_failures += 1
                     self._add(turn, "error", "reply was not JSON", result_text=(response.raw_text or "")[:2000])
@@ -269,11 +340,13 @@ class RouterAgentLoop:
             elif "exago_solve" in self._owner:
                 action = "exago_solve"
             else:
-                action = "complete"
+                action = next((a for a in self._owner if a.endswith("_run")), "complete")
         extra = {"exago_solve": ', "start_from": "latest", "commands": [...]',
                  "hil_step": ', "start_from": "latest"',
                  "close_tie": ', "tie": [<bus>, <bus>]',
                  "gridkit_fault_screen": ', "start_from": "latest", ...fault_screen fields...',
+                 **{a: ', "studies": [{"label": "...", "tmax_s": ..., "events": [...]}]'
+                    for a in getattr(self, "_owner", {}) if a.endswith("_run")},
                  "complete": ', "summary": "<the OVERALL VERDICT line>", "details": "..."'}.get(action, "")
         check = ', "check": "<what the latest result shows>", "decision": "proceed"' if self._has_result else ""
         return f'{{"action": "{action}"{check}{extra}, "reasoning": "<why>"}}'
@@ -282,11 +355,10 @@ class RouterAgentLoop:
         """Extract the goal's objectives (for "best"). False if the LLM cannot be reached."""
         sys_p, user_p = build_objective_extraction_prompt(self._goal, list(METRICS))
         (self._dir / "objectives_system_prompt.txt").write_text(sys_p)
-        resp = self._call("objective_extraction", 0, sys_p, user_p, "objectives_system_prompt.txt")
-        if _BACKEND_ERROR_RE.match(resp.raw_text or ""):
-            session.termination_reason = "llm_error"
-            session.error = resp.raw_text.strip()
-            self._add(0, "error", "LLM call failed", result_text=session.error)
+        try:
+            resp = self._call("objective_extraction", 0, sys_p, user_p, "objectives_system_prompt.txt")
+        except LLMCallFailed as exc:
+            self._llm_failed(session, 0, exc)
             return False
         parsed = parse_objective_extraction(resp.raw_text or "") or []
         for o in parsed:
@@ -336,7 +408,10 @@ class RouterAgentLoop:
         tail = ("; " + "; ".join(tail)) if tail else ""
         n_states = len(self._store.states)
         if not checks:
-            return (f"OVERALL VERDICT: NO CHECKS — {n_states} steady state(s) solved, no tool compared or "
+            runs = sum(1 for r in self._session.rows
+                       if str(r.get("tool", "")).lower() not in ("exago", "hil", "gridkit"))
+            ran = f", {runs} study action(s) run" if runs else ""
+            return (f"OVERALL VERDICT: NO CHECKS — {n_states} steady state(s) solved{ran}, no tool compared or "
                     f"judged anything yet{tail}.")
         failed = [w for w, ok in checks if not ok]
         if failed:
@@ -344,30 +419,27 @@ class RouterAgentLoop:
         return f"OVERALL VERDICT: PASS — all {len(checks)} checks passed ({n_states} steady states){tail}."
 
     def _state_text(self) -> str:
-        if self._watch:
-            lines = []
-            if self._stopped:
-                lines.append(f"The study was stopped: {self._stopped}. Finish with complete.")
-            pend = self._pending()
-            if pend:
-                lines.append("Not done yet: " + "; ".join(pend))
-            lines.append(self._overall())
-            return "\n".join(lines)
-        best, why = self._store.best()
-        lines = ["Steady states:", self._store.describe(),
-                 f"Latest: {self._store.latest().name if self._store.states else 'none'}",
-                 f"Best: {best.name + ' (' + why + ')' if best else 'not available (' + why + ')'}"]
-        last = self._session.checks[-1] if self._session.checks else None
-        if last is not None:
-            lines.append(f"Last check: {'PASS' if last[1] else 'FAIL'} — {last[0]}")
-            if not last[1]:
-                lines.append("Continue after a failure: " + ("yes, the goal asks for it" if self._continue_on_fail
-                                                             else "no (the goal does not ask for it)"))
-        if self._attention:
-            lines.append("Near the limit in the latest result: " + "; ".join(self._attention))
-        pend = self._pending()
+        lines: list[str] = []
+        if not self._watch:
+            if self._has_exago:
+                best, why = self._store.best()
+                lines += ["Steady states:", self._store.describe(),
+                          f"Latest: {self._store.latest().name if self._store.states else 'none'}",
+                          f"Best: {best.name + ' (' + why + ')' if best else 'not available (' + why + ')'}"]
+            else:
+                lines.append("No ExaGO in this session: every tool starts from its own case.")
+            last = self._session.checks[-1] if self._session.checks else None
+            if last is not None:
+                lines.append(f"Last check: {'PASS' if last[1] else 'FAIL'} — {last[0]}")
+                if not last[1] and self._has_exago:
+                    lines.append("Continue after a failure: " + ("yes, the goal asks for it" if self._continue_on_fail
+                                                                 else "no (the goal does not ask for it)"))
+            if self._has_exago and self._attention:
+                lines.append("Near the limit in the latest result: " + "; ".join(self._attention))
+        # The same for every session: stopped, work not done yet, the overall line.
         if self._stopped:
             lines.append(f"The study was stopped: {self._stopped}. Finish with complete.")
+        pend = self._pending()
         if pend:
             lines.append("Not done yet: " + "; ".join(pend))
         lines.append(self._overall())
@@ -375,6 +447,8 @@ class RouterAgentLoop:
 
     def _user_prompt(self, latest: Optional[str], feedback: Optional[str], turn: int) -> str:
         parts = [f"GOAL: {self._goal}", "", "STATE", self._state_text(), "", "HISTORY", self._digest() or "(none)"]
+        if self._replacements:
+            parts[2:2] = ["REPLACEMENTS (say so in your final answer)", self._replacement_text(), ""]
         if latest:
             parts += ["", "LATEST RESULT", latest]
         if feedback:
@@ -417,22 +491,92 @@ class RouterAgentLoop:
         self._add(turn, "complete", "final answer", request=data, verdict=str(answer["summary"]), findings=answer)
         return True, None
 
+    def _select(self, session: RouterSession) -> Optional[list[ToolAdapter]]:
+        """Turn 0: the LLM chooses the tools and cases (or cannot_run). None: the session stops."""
+        sys_p, user_p = build_selection_prompt(self._goal, self._offers)
+        (self._dir / "selection_system_prompt.txt").write_text(sys_p)
+        self._print("[Selection] Choosing the tools for the goal...")
+        feedback = None
+        for _ in range(_MAX_SELECTION_TRIES):
+            prompt = user_p + (f"\n\nERROR IN YOUR LAST REPLY\n{feedback}" if feedback else "")
+            try:
+                resp = self._call("tool_selection", 0, sys_p, prompt, "selection_system_prompt.txt")
+            except LLMCallFailed as exc:
+                self._llm_failed(session, 0, exc)
+                return None
+            data = resp.json_data
+            if data is None:
+                feedback = "Your reply was not a valid JSON object. Reply with exactly one JSON object."
+                self._add(0, "error", "selection reply was not JSON", result_text=(resp.raw_text or "")[:2000])
+                continue
+            sel, feedback = check_selection(data, self._offers, self._goal)
+            if sel is None:
+                self._add(0, "error", feedback, request=data)
+                self._print(f"[Selection] {feedback}")
+                continue
+            session.selection = sel.to_dict()
+            self._add(0, "selection", "tools chosen" if not sel.cannot_run else "cannot run",
+                      request=data, result_text=sel.text())
+            for line in sel.text().splitlines():
+                self._print(f"[Selection] {line}")
+            if sel.cannot_run:
+                session.termination_reason = "no_capable_tool"
+                session.overall_verdict = (f"OVERALL VERDICT: NOT RUN — no available tool can do what the goal needs: "
+                                           f"{sel.cannot_run['missing']}. {sel.cannot_run['reason']}")
+                return None
+            self._replacements = sel.replacements
+            self._selected_mode = sel.mode
+            return self._factory(sel)
+        session.termination_reason = "selection_failed"
+        session.error = feedback
+        session.overall_verdict = f"OVERALL VERDICT: NOT RUN — the tools could not be chosen: {feedback}"
+        return None
+
+    def _replacement_text(self) -> str:
+        return "; ".join(f"{r['asked']} was asked for but is not available, {r['used']} is used instead"
+                         + (f" ({r['why']})" if r.get("why") else "") for r in self._replacements)
+
+    def _llm_failed(self, session: RouterSession, turn: int, exc: LLMCallFailed) -> None:
+        """A terminal LLM API error: the session ends as api_error / quota_exhausted."""
+        session.termination_reason = exc.termination
+        session.error = exc.message
+        self._add(turn, "error", f"LLM call failed ({exc.termination})", result_text=exc.message)
+        msg = f"[LLM] Session ended: {exc.termination} after {exc.attempts} attempt(s): {exc.message[:300]}"
+        print(msg, flush=True)                  # always, also with --quiet
+        logger.warning(msg)
+
+    def _tool_records(self) -> tuple[dict, list[dict]]:
+        """Each started tool's settings, and its input files with SHA-256 (never raises)."""
+        settings, files = {}, []
+        for t in self._tools:
+            try:
+                settings[t.name] = {"title": t.title, **t.settings()}
+            except Exception as exc:              # noqa: BLE001 - the journal must still be written
+                settings[t.name] = {"title": t.title, "error": f"{type(exc).__name__}: {exc}"}
+            try:
+                files += [{"tool": t.name, **r} for r in file_records(t.input_files())]
+            except Exception as exc:              # noqa: BLE001
+                files.append({"tool": t.name, "error": f"{type(exc).__name__}: {exc}"})
+        return settings, files
+
     # ------------------------------------------------------------------ analysis
     def _analysis(self, session: RouterSession) -> None:
         """One LLM call after the session: an engineering analysis of everything that ran."""
-        if session.termination_reason in ("llm_error", "not_run", ""):
+        if session.termination_reason in ("not_run", "no_capable_tool", "selection_failed", "") \
+                or session.termination_reason in EXIT_CODES:
             return
-        if not self._store.states and not (self._watch and self._session.rows):
+        if not self._mode or (not self._store.states and not self._session.rows):
             return
         material = self._analysis_material(session)
-        sys_p, user_p = build_analysis_prompt(self._goal, material, watch=self._watch)
+        sys_p, user_p = build_analysis_prompt(self._goal, material, mode=self._mode)
         (self._dir / "analysis_system_prompt.txt").write_text(sys_p)
         self._print("[Session] Writing the final analysis...")
-        resp = self._call("analysis", 0, sys_p, user_p, "analysis_system_prompt.txt")
-        text = (resp.raw_text or "").strip()
-        if _BACKEND_ERROR_RE.match(text):
-            session.analysis = f"(final analysis not written: {text})"
+        try:
+            resp = self._call("analysis", 0, sys_p, user_p, "analysis_system_prompt.txt")
+        except LLMCallFailed as exc:
+            session.analysis = f"(final analysis not written: {exc.termination} after {exc.attempts} attempt(s): {exc.message[:300]})"
             return
+        text = (resp.raw_text or "").strip()
         session.analysis = text
         session.analysis_path = self._dir / "analysis.txt"
         session.analysis_path.write_text(text + "\n", encoding="utf-8")
@@ -443,6 +587,8 @@ class RouterAgentLoop:
             m = s.metrics
             parts.append(f"{s.name}: {s.label}; built on {('S' + str(s.parent)) if s.parent is not None else 'the input case'}; "
                          f"commands {json.dumps(s.commands)}; " + ", ".join(f"{k} {v:.6g}" for k, v in m.items()))
+        if self._replacements:
+            parts += ["", "REPLACEMENTS", self._replacement_text()]
         parts += ["", "EVERY ACTION, IN ORDER (with the agent's check and decision, and the full result)"]
         for e in self._entries:
             if e["turn"] == 0 or e["action"] == "complete":
@@ -507,8 +653,16 @@ class RouterAgentLoop:
     def _finalize(self, session: RouterSession) -> RouterSession:
         if not session.overall_verdict:
             session.overall_verdict = self._overall()
+        tool_settings, input_files = self._tool_records()
         journal = {"tool": "router", "goal": session.goal, "session_dir": str(self._dir), "tools": session.tools,
                    "llm": {"backend": self._cfg.llm.backend, "model": self._cfg.llm.model},
+                   "llm_settings": self._llm_settings, "llm_events": self._llm_events,
+                   "router_settings": {"max_turns": self._max_turns, "continue_on_fail": self._continue_on_fail},
+                   "tool_settings": tool_settings, "input_files": input_files,
+                   "selection": session.selection,
+                   "mode": session.mode,
+                   "tool_catalog": [{"tool": o.key, "kind": o.group, "available": o.available,
+                                     "reasons": o.reasons, "cases": len(o.cases)} for o in self._offers or []],
                    "objectives": session.objectives,
                    "steady_states": [{"name": s.name, "label": s.label, "tool": s.tool, "application": s.application,
                                       "parent": s.parent, "commands": s.commands, "network": str(s.network_file),
@@ -533,6 +687,8 @@ class RouterAgentLoop:
         print("=" * 60)
         print(f"  Goal:       {session.goal}")
         print(f"  Tools:      {', '.join(session.tools) or 'none'}")
+        if self._replacements:
+            print(f"  Replaced:   {self._replacement_text()}")
         print(f"  Stopped:    {session.termination_reason}")
         if session.error:
             print(f"  Error:      {session.error[:300]}")

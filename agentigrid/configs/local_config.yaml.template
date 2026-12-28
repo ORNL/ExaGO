@@ -6,6 +6,7 @@
 # ExaGO settings
 exago:
   binary_dir: "./applications/exago"
+  cases_dir: null                       # router: folder of MATPOWER .m cases the agent may choose from
   env_script: "./configs/env_setup.sh"
   timeout: 120
   # Solved cases written by OPFLOW/PFLOW (opflowout.m / pflowout.m) in each run folder:
@@ -66,6 +67,7 @@ output:
 gridkit:
   binary_dir: "./applications/gridkit"  # links to GridKit/build/bin
   dynamicsimulation_binary: null        # defaults to {binary_dir}/DynamicSimulation
+  cases_dir: null                       # router: folder of .case.json cases the agent may choose from
   timeout: 600                          # seconds per GridKit run
   threads: 1                            # OPENBLAS_NUM_THREADS/OMP_NUM_THREADS per run (runs go
                                         #   in parallel); null = leave the environment as is
@@ -87,3 +89,39 @@ gridkit:
   fault:                                # used when the goal gives no time
     start: 1.0                          # fault_on time, s; the clearing time follows
                                         #   PJM clearing cycles + margin (criteria.py)
+
+# EMT backends (router tools; the agent picks the case from the goal or from cases_dir).
+# Paths: only these are checked (`agentigrid backends`); nothing is searched for.
+# null = not configured. Settings: defaults shown.
+gridkit_emt:
+  binary_dir: null                      # GridKit EMT build, e.g. <GridKit>/build/application/EMT
+  transientsimulation_binary: null      # defaults to {binary_dir}/TransientSimulation
+  cases_dir: null                       # router: folder of study .solver.json files
+  timeout: 3600                         # s per run
+  workers: 1                            # runs at once
+  threads: 1                            # OMP/BLAS threads per run
+  tmax: 5.0                             # run length when the goal gives none, s
+  dt_monitor: 5.0e-4                    # recording interval, s
+  rel_tol: 1.0e-4                       # IDA relative tolerance (<= 1e-3 for studies)
+  abs_tol: null                         # null = GridKit's default
+paraemt:
+  main_dir: null                        # ParaEMT main clone (gen trip, exciter/governor step)
+  develop_dir: null                     # ParaEMT Develop clone (bus fault, line trip)
+  python: null                          # ParaEMT's own venv Python, e.g. <main_dir>/.venv/bin/python
+  timeout: 3600
+  workers: 2
+  ts: 5.0e-5                            # time step, s
+  ds_rate: 10                           # results kept every ds_rate steps
+  tmax: 5.0
+dpsim:                                  # structure only: no event wired, not for study runs
+  python: null                          # Python with dpsimpy installed
+  cases_dir: null                       # router: folder of CIM case folders (each with .xml files)
+  timeout: 1800
+  workers: 1
+  domain: EMT                           # EMT | DP | SP
+  ts: 5.0e-5
+  tmax: 1.0
+
+# Typhoon HIL (router): folder of .tse models the agent may choose from (hil.model is listed too).
+# hil:
+#   cases_dir: null

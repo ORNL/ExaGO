@@ -32,6 +32,7 @@ DEFAULTS: dict[str, Any] = {
         "timeout": 600,
         "mpi_np": 1,
         "save_solutions": "best",
+        "cases_dir": None,
     },
     "data": {
         "data_dir": "./data/exago",
@@ -109,6 +110,7 @@ DEFAULTS: dict[str, Any] = {
     "gridkit": {
         "binary_dir": "./applications/gridkit",
         "dynamicsimulation_binary": None,
+        "cases_dir": None,
         "timeout": 600,
         "threads": 1,
         "damping_in_verdict": True,
@@ -146,6 +148,40 @@ DEFAULTS: dict[str, Any] = {
         "rest_state": "meshed",
         "close_started_thcc": True,
         "startup_timeout": 300,
+        "cases_dir": None,
+    },
+    # EMT backends (router tools): paths from the user's config only (null = not configured),
+    # then the run settings. No path is searched for or guessed.
+    "gridkit_emt": {
+        "binary_dir": None,
+        "transientsimulation_binary": None,
+        "cases_dir": None,
+        "timeout": 3600,
+        "workers": 1,
+        "threads": 1,
+        "tmax": 5.0,
+        "dt_monitor": 5.0e-4,
+        "rel_tol": 1.0e-4,
+        "abs_tol": None,
+    },
+    "paraemt": {
+        "main_dir": None,
+        "develop_dir": None,
+        "python": None,
+        "timeout": 3600,
+        "workers": 2,
+        "ts": 5.0e-5,
+        "ds_rate": 10,
+        "tmax": 5.0,
+    },
+    "dpsim": {
+        "python": None,
+        "cases_dir": None,
+        "timeout": 1800,
+        "workers": 1,
+        "domain": "EMT",
+        "ts": 5.0e-5,
+        "tmax": 1.0,
     },
 }
 
@@ -173,6 +209,7 @@ class ExagoConfig:
     # the most recent / the most recent); single solves are always kept; "none"
     # writes none.
     save_solutions: str = "best"
+    cases_dir: Optional[Path] = None   # router: folder of MATPOWER .m cases the LLM may choose from
 
 
 @dataclass(frozen=True)
@@ -312,6 +349,7 @@ class GridkitFaultConfig:
 class GridkitConfig:
     binary_dir: Path = Path("./applications/gridkit")
     dynamicsimulation_binary: Optional[Path] = None   # defaults to {binary_dir}/DynamicSimulation
+    cases_dir: Optional[Path] = None   # router: folder of .case.json cases the LLM may choose from
     timeout: float = 600        # seconds per GridKit run
     threads: Optional[int] = 1  # OPENBLAS/OMP_NUM_THREADS per run; None = leave the environment as is
     damping_in_verdict: bool = True   # False: damping is reported as "info", outside the verdict
@@ -343,6 +381,56 @@ class HilConfig:
     rest_state: str = "meshed"              # state the simulation is left in: meshed | radial | stopped
     close_started_thcc: bool = True         # close a THCC this session started
     startup_timeout: float = 300            # s to wait for THCC to answer
+    cases_dir: Optional[Path] = None        # router: folder of .tse models the LLM may choose from
+
+
+@dataclass(frozen=True)
+class GridkitEmtConfig:
+    """GridKit EMT build (TransientSimulation) and how AgentiGrid runs it."""
+
+    binary_dir: Optional[Path] = None                     # e.g. <GridKit>/build/application/EMT
+    transientsimulation_binary: Optional[Path] = None     # defaults to {binary_dir}/TransientSimulation
+    cases_dir: Optional[Path] = None                      # router: folder of study .solver.json files
+    timeout: float = 3600                                 # s per run
+    workers: int = 1                                      # runs at once
+    threads: Optional[int] = 1                            # OMP/BLAS threads per run (None: leave as is)
+    tmax: float = 5.0                                     # run length when the goal gives none, s
+    dt_monitor: float = 5.0e-4                            # recording interval, s
+    rel_tol: float = 1.0e-4                               # IDA relative tolerance (<= 1e-3 for studies)
+    abs_tol: Optional[float] = None                       # None: GridKit's default
+
+    @property
+    def transient_simulation(self) -> Optional[Path]:
+        if self.transientsimulation_binary:
+            return self.transientsimulation_binary
+        return self.binary_dir / "TransientSimulation" if self.binary_dir else None
+
+
+@dataclass(frozen=True)
+class ParaemtConfig:
+    """ParaEMT clones, the Python that runs them (ParaEMT's own venv), and run settings."""
+
+    main_dir: Optional[Path] = None         # ParaEMT main (gen trip, exciter/governor step)
+    develop_dir: Optional[Path] = None      # ParaEMT Develop (bus fault, line trip)
+    python: Optional[Path] = None           # ParaEMT's own venv Python, e.g. <main_dir>/.venv/bin/python
+    timeout: float = 3600                   # s per run
+    workers: int = 2                        # runs at once (one process each)
+    ts: float = 5.0e-5                      # time step, s
+    ds_rate: int = 10                       # results kept every ds_rate steps
+    tmax: float = 5.0                       # run length when the goal gives none, s
+
+
+@dataclass(frozen=True)
+class DpsimConfig:
+    """DPsim (Python package dpsimpy): the Python that has it, and run settings."""
+
+    python: Optional[Path] = None
+    cases_dir: Optional[Path] = None        # router: folder of CIM case folders (each with .xml files)
+    timeout: float = 1800                   # s per run
+    workers: int = 1
+    domain: str = "EMT"                     # EMT | DP (dynamic phasor) | SP (static phasor)
+    ts: float = 5.0e-5                      # time step, s
+    tmax: float = 1.0                       # run length when the goal gives none, s
 
 
 @dataclass(frozen=True)
@@ -357,6 +445,9 @@ class AppConfig:
     report: ReportConfig = field(default_factory=ReportConfig)
     gridkit: GridkitConfig = field(default_factory=GridkitConfig)
     hil: HilConfig = field(default_factory=HilConfig)
+    gridkit_emt: GridkitEmtConfig = field(default_factory=GridkitEmtConfig)
+    paraemt: ParaemtConfig = field(default_factory=ParaemtConfig)
+    dpsim: DpsimConfig = field(default_factory=DpsimConfig)
 
 
 # ---------------------------------------------------------------------------
@@ -461,7 +552,7 @@ def load_config(
     # Build frozen dataclass sections
     exago_path_fields = {
         "binary_dir", "opflow_binary", "scopflow_binary", "tcopflow_binary",
-        "sopflow_binary", "dcopflow_binary", "pflow_binary", "env_script",
+        "sopflow_binary", "dcopflow_binary", "pflow_binary", "env_script", "cases_dir",
     }
     exago = _build_section(ExagoConfig, merged["exago"], config_root, exago_path_fields)
 
@@ -486,13 +577,38 @@ def load_config(
     if unknown:
         logger.warning("Unknown key(s) in hil config: %s (ignored)", sorted(unknown))
     hil = _build_section(HilConfig, {**DEFAULTS["hil"], **hil_raw}, config_root,
-                         {"typhoon_dir", "model", "compiled_model"})
+                         {"typhoon_dir", "model", "compiled_model", "cases_dir"})
+
+    gridkit_emt = _build_paths_section("gridkit_emt", GridkitEmtConfig, merged, config_root)
+    paraemt = _build_paths_section("paraemt", ParaemtConfig, merged, config_root)
+    dpsim = _build_paths_section("dpsim", DpsimConfig, merged, config_root)
 
     cfg = AppConfig(exago=exago, data=data, llm=llm, search=search, output=output, report=report,
-                    gridkit=gridkit, hil=hil)
+                    gridkit=gridkit, hil=hil, gridkit_emt=gridkit_emt, paraemt=paraemt, dpsim=dpsim)
 
     _validate(cfg)
     return cfg
+
+
+_SECTION_PATHS = {"gridkit_emt": {"binary_dir", "transientsimulation_binary", "cases_dir"},
+                  "paraemt": {"main_dir", "develop_dir", "python"},
+                  "dpsim": {"python", "cases_dir"}}
+
+
+def _build_paths_section(name: str, cls: type, merged: dict, root: Path) -> Any:
+    """An EMT backend section (gridkit_emt, paraemt, dpsim): its paths, then its settings."""
+    raw = merged.get(name) or {}
+    known = {f.name for f in fields(cls)}
+    unknown = set(raw) - known
+    if unknown:
+        logger.warning("Unknown key(s) in %s config: %s (ignored)", name, sorted(unknown))
+    # A venv's bin/python is a symlink: keep it as written (absolute), never resolve it,
+    # or the system Python would be used instead of the venv.
+    section = _build_section(cls, {**DEFAULTS[name], **raw}, root, _SECTION_PATHS[name] - {"python"})
+    if "python" in known and section.python is not None:
+        py = Path(_expand_env_vars(str(section.python))).expanduser()
+        section = replace(section, python=py if py.is_absolute() else root / py)
+    return section
 
 
 def _build_gridkit(raw: dict, root: Path) -> GridkitConfig:
@@ -507,7 +623,7 @@ def _build_gridkit(raw: dict, root: Path) -> GridkitConfig:
                            "" if name == "gridkit" else f"section '{name}'", sorted(unknown))
     flat = {k: v for k, v in raw.items() if k not in nested}
     base = _build_section(
-        GridkitConfig, flat, root, {"binary_dir", "dynamicsimulation_binary"},
+        GridkitConfig, flat, root, {"binary_dir", "dynamicsimulation_binary", "cases_dir"},
     )
     # An empty "study:" line in YAML is null, which would replace the defaults.
     parts = {name: _build_section(cls, {**DEFAULTS["gridkit"][name], **(raw.get(name) or {})},
@@ -515,6 +631,7 @@ def _build_gridkit(raw: dict, root: Path) -> GridkitConfig:
              for name, cls in nested.items()}
     return GridkitConfig(binary_dir=base.binary_dir,
                          dynamicsimulation_binary=base.dynamicsimulation_binary,
+                         cases_dir=base.cases_dir,
                          timeout=base.timeout, threads=base.threads,
                          damping_in_verdict=bool(base.damping_in_verdict),
                          damping_method=str(base.damping_method),

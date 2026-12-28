@@ -208,15 +208,15 @@ def build_parser() -> argparse.ArgumentParser:
         default="exago",
         help="Simulation tool: exago (steady state, .m case), gridkit "
              "(transient stability, .case.json case), hil (switching on a Typhoon "
-             "virtual HIL, Typhoon .tse model) or router (one goal, several tools: "
-             "the ExaGO .m case plus --hil-model and/or --gridkit-case; the agent "
-             "switches between the tools as the goal asks). Default: exago",
+             "virtual HIL, Typhoon .tse model) or router (the goal only: the agent "
+             "chooses the tools and their cases from the goal and the configured backends, "
+             "then switches between the tools as the goal asks). Default: exago",
     )
     parser.add_argument(
         "--hil-model",
         default=None,
         metavar="TSE",
-        help="router: the Typhoon schematic (.tse) for the HIL tool (overrides hil.model)",
+        help="router --watch-scenario: the Typhoon schematic (.tse) to watch (overrides hil.model)",
     )
     parser.add_argument(
         "--watch-scenario",
@@ -224,12 +224,6 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="JSON",
         help="router: watch a running HIL (no ExaGO): the scenario file with the report "
              "interval, the duration and the SCADA inputs to set at fixed times; give only the goal",
-    )
-    parser.add_argument(
-        "--gridkit-case",
-        default=None,
-        metavar="CASE_JSON",
-        help="router: the GridKit case (.case.json) for the GridKit tool",
     )
     parser.add_argument(
         "--from-exago",
@@ -552,73 +546,61 @@ def run_hil(cfg: AppConfig, args: argparse.Namespace) -> None:
     except ModelError as exc:
         logger.error("%s", exc)
         sys.exit(1)
-    if session.termination_reason in ("llm_error", "parse_failures", "hil_error"):
+    if session.termination_reason in EXIT_CODES:
+        sys.exit(EXIT_CODES[session.termination_reason])      # 3 api_error, 4 quota_exhausted
+    if session.termination_reason in ("parse_failures", "hil_error"):
         sys.exit(1)
 
 
 def run_router(cfg: AppConfig, args: argparse.Namespace) -> None:
-    """One goal, several tools (``--tool router``): ExaGO plus the HIL and/or GridKit."""
+    """One goal, several tools (``--tool router "<goal>"``): the LLM chooses the tools and
+    their cases at turn 0 from the configured backends (router_engine/selection.py)."""
     from agentigrid.backends import create_backend
-    from agentigrid.exago_engine.executor import SimulationExecutor
-    from agentigrid.gridkit_engine.settings import GridkitSettings
     from agentigrid.hil_engine.network import ModelError
-    from agentigrid.hil_engine.settings import HilSettings
-    from agentigrid.router_engine.adapters.exago import APPLICATIONS, ExagoAdapter
-    from agentigrid.router_engine.adapters.gridkit import GridkitAdapter
-    from agentigrid.router_engine.adapters.hil import HilAdapter
+    from agentigrid.router_engine import selection
     from agentigrid.router_engine.agent_loop import DEFAULT_MAX_TURNS, RouterAgentLoop
 
     if args.resume:
         raise SystemExit("--resume is not available with --tool router")
     if args.watch_scenario:
         return _run_router_watch(cfg, args)
-    if args.base_case is None or args.goal is None:
-        raise SystemExit("--tool router needs an ExaGO case (.m) and a goal; add --hil-model and/or "
-                         "--gridkit-case for the other tools")
-    case = Path(args.base_case)
-    hil_model = Path(args.hil_model) if args.hil_model else cfg.hil.model
-    gk_case = Path(args.gridkit_case) if args.gridkit_case else None
+    goal = args.goal or args.base_case          # the goal is the only argument
+    if not goal or (args.goal and args.base_case):
+        raise SystemExit('--tool router takes the goal only: agentigrid --tool router "<goal>" '
+                         "(name cases in the goal, or set cases_dir per tool in the config)")
     max_turns = args.max_iter if args.max_iter is not None else DEFAULT_MAX_TURNS
     setup_logging(Path(cfg.output.logs_dir) / "router", verbose=cfg.output.verbose)
-    executor = SimulationExecutor(cfg.exago, cfg.output)
-    binaries = {}
-    for app in APPLICATIONS:
-        try:
-            binaries[app] = executor.resolve_binary(app)
-        except FileNotFoundError:
-            pass
     quiet = getattr(args, "quiet", False) or False
-    backend = None if args.dry_run else create_backend(cfg.llm)
-    adapters = [ExagoAdapter(case, binaries)]
-    if hil_model:
-        adapters.append(HilAdapter(Path(hil_model), HilSettings.from_config(cfg, model=hil_model)))
-    if gk_case:
-        adapters.append(GridkitAdapter(gk_case, GridkitSettings.from_config(cfg), cfg=cfg, backend=backend))
+    offers = selection.catalog(cfg)
     if args.dry_run:
-        for a in adapters:
-            print(f"{a.title}: {a.ready() or 'ready'}")
+        print("\n".join(o.text() for o in offers))
         print(f"Turn limit: {max_turns}")
         return
+    backend = create_backend(cfg.llm)
     if not quiet:
         print("=" * 60)
         print("  AgentiGrid — one goal, several tools (router)")
         print("=" * 60)
         print(f"  Backend:     {cfg.llm.backend} ({cfg.llm.model})")
-        print(f"  ExaGO case:  {case}")
-        if hil_model:
-            print(f"  HIL model:   {hil_model}")
-        if gk_case:
-            print(f"  GridKit:     {gk_case}")
-        print(f"  Goal:        {args.goal}")
+        print(f"  Available:   {', '.join(o.key for o in offers if o.available) or 'none'}")
+        print(f"  Goal:        {goal}")
         print(f"  Turn limit:  {max_turns}")
         print("=" * 60)
-    loop = RouterAgentLoop(cfg, adapters, max_turns=max_turns, backend=backend, quiet=quiet)
+    loop = RouterAgentLoop(cfg, max_turns=max_turns, backend=backend, quiet=quiet, offers=offers,
+                           adapter_factory=lambda sel: selection.make_adapters(cfg, sel, backend))
     try:
-        session = loop.run(args.goal)
+        session = loop.run(goal)
     except ModelError as exc:
         logger.error("%s", exc)
         sys.exit(1)
-    if session.termination_reason in ("llm_error", "parse_failures", "error"):
+    _exit_for_router(session.termination_reason)
+
+
+def _exit_for_router(termination: str) -> None:
+    """Exit code of a router session: 3 api_error, 4 quota_exhausted, 1 other failures."""
+    if termination in EXIT_CODES:
+        sys.exit(EXIT_CODES[termination])
+    if termination in ("parse_failures", "error", "no_capable_tool", "selection_failed"):
         sys.exit(1)
 
 
@@ -664,8 +646,7 @@ def _run_router_watch(cfg: AppConfig, args: argparse.Namespace) -> None:
     except ModelError as exc:
         logger.error("%s", exc)
         sys.exit(1)
-    if session.termination_reason in ("llm_error", "parse_failures", "error"):
-        sys.exit(1)
+    _exit_for_router(session.termination_reason)
 
 
 def run_regenerate_report(argv: list[str] | None = None) -> None:
@@ -716,18 +697,47 @@ def run_regenerate_report(argv: list[str] | None = None) -> None:
     print(f"Report regenerated: {out_path}")
 
 
+def run_backends(argv: list[str] | None = None) -> None:
+    """``agentigrid backends``: which simulators AgentiGrid knows and which can be used here.
+
+    Looks only (files, clones, Python imports); starts no simulator."""
+    from agentigrid.router_engine import registry
+
+    parser = argparse.ArgumentParser(
+        prog="agentigrid backends",
+        description="List the simulators AgentiGrid knows and whether each is installed "
+                    "and operable on this machine with this config. Starts no simulator.")
+    parser.add_argument("--config", default=str(get_default_config_path()),
+                        help="Path to YAML config file")
+    parser.add_argument("--json", action="store_true", help="Print the full result as JSON")
+    parser.add_argument("--brief", action="store_true", help="Print the table only")
+    parser.add_argument("only", nargs="*", metavar="BACKEND",
+                        help=f"Scan only these: {', '.join(b.key for b in registry.BACKENDS)}")
+    args = parser.parse_args(argv)
+    unknown = [k for k in args.only if k not in {b.key for b in registry.BACKENDS}]
+    if unknown:
+        parser.error(f"unknown backend(s): {', '.join(unknown)}")
+    cfg = load_config(Path(args.config))
+    results = registry.scan(cfg, args.only or None)
+    print(registry.report_json(results) if args.json else
+          registry.format_report(results, details=not args.brief))
+
+
 def main(argv: list[str] | None = None) -> None:
     """CLI entry point."""
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "regenerate-report":
         run_regenerate_report(argv[1:])
         return
+    if argv and argv[0] == "backends":
+        run_backends(argv[1:])
+        return
 
     parser = build_parser()
     args = parser.parse_args(argv)
 
     # Validate required positional args when not in resume mode
-    if not args.resume and not getattr(args, "dry_run", False) and not args.watch_scenario:
+    if not args.resume and not getattr(args, "dry_run", False) and args.tool != "router":
         if args.base_case is None or args.goal is None:
             parser.error("base_case and goal are required (unless --resume is used)")
 

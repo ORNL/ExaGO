@@ -55,5 +55,14 @@ class ToolAdapter:
         (complete is refused once while there is any)."""
         return None
 
+    def settings(self) -> dict:
+        """Every setting that decides this tool's results (for the router journal):
+        plain JSON values, with the commit of the binary or clone where there is one."""
+        return {}
+
+    def input_files(self) -> list[tuple[Optional[Path], str]]:
+        """The input files of this tool, as (path, role); the journal records their SHA-256."""
+        return []
+
     def close(self) -> None:
         """Release devices and processes; called once at the end."""

@@ -121,7 +121,7 @@ def test_summary_text_format():
 
 
 def test_phase_names():
-    assert PHASES == ("objective_extraction", "search", "analysis", "steering", "report", "other")
+    assert PHASES == ("tool_selection", "objective_extraction", "search", "analysis", "steering", "report", "other")
 
 
 def test_char_totals_equal_sum_over_calls():
