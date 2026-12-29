@@ -1,0 +1,10 @@
+{
+  "corpus_sha256": "249ea2fa5dee78710fb3f83b9c5311be4ca1b2213855b12bcc8ec602d48c6875",
+  "files": {
+    "cards/procedure_cards.txt": "d20749d5dbadfb57bf11656074269d44db799e6ada761ad89769625be96ff4e7",
+    "docs/exago_docs_opflow.txt": "d15656161c7ec51ea3046cced8e3a607d1438adc8515a97b0776de8a20319a14",
+    "schema/agentigrid_schema_exemplars.txt": "1b2f1f4c5d2060c683185f1255e9e2002de4aed4936109d3732690256b33a595"
+  },
+  "held_out_specs": [],
+  "frozen_at": "2026-12-29T22:21:05.655882"
+}

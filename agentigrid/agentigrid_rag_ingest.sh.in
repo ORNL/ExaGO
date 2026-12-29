@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -e
+source "@EXAGO_VENV_DIR@/bin/activate"
+export PYTHONPATH="@EXAGO_APP_DIR@${PYTHONPATH:+:$PYTHONPATH}"
+export EXAGO_STATE_DIR="${EXAGO_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/exago}"
+export AGENTIGRID_RAG_CORPUS="${AGENTIGRID_RAG_CORPUS:-@EXAGO_APP_DATA_DIR@/rag/corpus}"
+# AGENTIGRID_RAG_STORE is not used here: ingest replaces the store it writes to.
+store="$EXAGO_STATE_DIR/agentigrid/rag/store"
+mkdir -p "$(dirname "$store")"
+exec "@EXAGO_VENV_DIR@/bin/python" -m agentigrid.rag.ingest --store "$store" "$@"
