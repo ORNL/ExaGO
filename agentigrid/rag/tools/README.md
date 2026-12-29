@@ -15,8 +15,11 @@ and `rag/corpus`.
 
 This writes two kinds of file:
 
-- `rag/corpus/exago_<app>_help.txt`: one per application, from `--help` / `--version`;
-- `rag/corpus/exago_cases.txt`: bus, generator and branch counts for each `.m` file.
+- `rag/corpus_harvest/exago_<app>_help.txt`: one per application, from `--help` / `--version`;
+- `rag/corpus_harvest/exago_cases.txt`: bus, generator and branch counts for each `.m` file.
+
+These files are not part of the shipped corpus: `--help` prints the same generic
+options for every application.
 
 Options:
 
@@ -27,10 +30,10 @@ Options:
 
 ## 2. Schema exemplars
 
-    python rag/tools/rag_schema_exemplars.py             # write rag/corpus/
+    python rag/tools/rag_schema_exemplars.py             # write rag/corpus/schema/
     python rag/tools/rag_schema_exemplars.py --inspect   # print, write nothing
 
-This writes `rag/corpus/agentigrid_schema_exemplars.txt`: complete, correct
+This writes `rag/corpus/schema/agentigrid_schema_exemplars.txt`: complete, correct
 responses, for example `set_all_bus_vlimits` nested inside a `modify` action and
 never used as the top-level action.
 
@@ -52,7 +55,7 @@ The audit flags three things:
 
 `--freeze` writes `corpus_manifest.json` with the corpus SHA-256. It refuses while any findings remain. A run's journal records `rag_config`, so the corpus a run used can be traced.
 
-The shipped corpus (v1) was audited and frozen this way. The hold-out spec it was audited against belongs to a separate evaluation and is not part of this repository. `exago_exemplars_from_runs.txt` holds solver-certified worked examples, scraped from successful AgentiGrid runs on networks and goals outside that evaluation. The scraper and the batch runner that produced them are not included here.
+The shipped corpus is frozen after the personal-path check only, without a hold-out spec. After changing any part of it, freeze it again.
 
 Copyright: do not paste paper or textbook text into the corpus. State facts in
 your own words and cite them, or keep such notes in a local, gitignored corpus.
@@ -76,4 +79,5 @@ each with a `[source: ExaGO documentation | file: … | section: …]` header. L
 become their text; images and HTML comments are dropped; output is
 deterministic. The ExaGO licence and the source commit are copied next to the
 blocks (`LICENSE.ExaGO`, `SOURCE`) and are not indexed. Freeze it with
-`corpus_guard.py --freeze` and ingest it like any other corpus.
+`corpus_guard.py --freeze` and ingest it like any other corpus. The shipped
+corpus uses only the OPFLOW page (`rag/corpus/docs/`).

@@ -7,12 +7,12 @@ or invented. Every chunk is prefixed with a [source] tag, so when the retriever
 surfaces it the provenance travels with the text (the corpus stays auditable).
 
 Two harvesters:
-  * app --help / --version  -> rag/corpus/exago_<app>_help.txt
-  * .m case-file metadata    -> rag/corpus/exago_cases.txt
+  * app --help / --version  -> rag/corpus_harvest/exago_<app>_help.txt
+  * .m case-file metadata    -> rag/corpus_harvest/exago_cases.txt
 
 Run from the AgentiGrid project root, then re-ingest:
     python rag_tools/rag_harvest.py
-    rm -rf rag/store && python -m agentigrid.rag.ingest rag/corpus
+    python -m agentigrid.rag.ingest rag/corpus_harvest --store rag/store_harvest
 
 Nothing here calls the LLM or the network. Safe to run repeatedly (idempotent:
 it overwrites its own output files, leaving hand-written corpus files alone).
@@ -187,8 +187,8 @@ def main() -> int:
     ap.add_argument("--data-dir", action="append", default=None,
                     help="Directory to scan for .m case files (repeatable). "
                          "Default: ./data/exago/datafiles and ./data/exago/examples")
-    ap.add_argument("--out", default="rag/corpus",
-                    help="Corpus output directory (default: rag/corpus)")
+    ap.add_argument("--out", default="rag/corpus_harvest",
+                    help="Corpus output directory (default: rag/corpus_harvest)")
     ap.add_argument("--apps", nargs="*", default=DEFAULT_APPS,
                     help=f"Apps to harvest help from (default: {' '.join(DEFAULT_APPS)})")
     ap.add_argument("--timeout", type=int, default=20, help="Per-command timeout seconds")
@@ -218,7 +218,7 @@ def main() -> int:
         print("Nothing harvested. Check --bin-dir / --data-dir.", file=sys.stderr)
         return 1
     print(f"\nDone. {len(written)} corpus file(s) written. Re-ingest with:")
-    print("  rm -rf rag/store && python -m agentigrid.rag.ingest rag/corpus")
+    print(f"  python -m agentigrid.rag.ingest {out_dir} --store rag/store_harvest")
     return 0
 
 

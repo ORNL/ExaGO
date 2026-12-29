@@ -22,7 +22,7 @@ Reference case: case118 (kept out of the evaluation tasks the frozen corpus was
 audited against). Bus and branch numbers therefore refer to case118; the
 exemplars teach structure.
 
-    python rag/tools/rag_schema_exemplars.py                      # write rag/corpus/
+    python rag/tools/rag_schema_exemplars.py                      # write rag/corpus/schema/
     python rag/tools/rag_schema_exemplars.py --inspect            # print, write nothing
 """
 from __future__ import annotations
@@ -281,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--ref-case", default=DEFAULT_REF_CASE,
                     help="held-out MATPOWER case used to certify applicability (default: case118)")
-    ap.add_argument("--out", default="rag/corpus")
+    ap.add_argument("--out", default="rag/corpus/schema")
     ap.add_argument("--inspect", action="store_true")
     args = ap.parse_args(argv)
 

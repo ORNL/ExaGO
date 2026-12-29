@@ -4,9 +4,17 @@ This document records significant changes made by Claude Code, grouped by the pr
 
 ---
 
+## Bundle one RAG corpus (2026-12-29)
+
+- `rag/corpus/` now holds the procedure cards, the command examples and the OPFLOW documentation, and is frozen again. `agentigrid_rag_ingest` indexes all three.
+- Removed the demo files: application help (the same generic text for every application), case metadata, methodology notes and worked examples from earlier runs.
+- `rag_harvest.py` writes to `rag/corpus_harvest/`, so that it cannot change the frozen corpus.
+
+---
+
 ## Install RAG support with AgentiGrid (2026-12-29)
 
-- CMake installs the demo corpora, `requirements-rag.txt` and the RAG guides. `EXAGO_ENABLE_AGENTIGRID_RAG` (default off) also installs the RAG dependencies.
+- CMake installs the corpus, `requirements-rag.txt` and the RAG guides. `EXAGO_ENABLE_AGENTIGRID_RAG` (default off) also installs the RAG dependencies.
 - New command `agentigrid_rag_ingest` builds the store in the user's ExaGO state directory; the installed `agentigrid` and `agentigrid_launcher` read it from there.
 - RAG tests that need `requests` or the corpus tools are skipped when those are missing.
 

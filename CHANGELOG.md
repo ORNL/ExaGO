@@ -22,9 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AGENTIGRID_RAG_QUERY`). A run with RAG on refuses to start if the store or the embedding
   server is unavailable. The journal records the RAG settings and corpus hash (`rag_config`) and
   each retrieval (`rag_log`). Corpus tools are in `agentigrid/rag/tools/`; `agentigrid/rag/corpus/`
-  is a small demo corpus. See `agentigrid/docs/RAG_USAGE.md`.
+  holds procedure cards, command examples and the OPFLOW documentation. See `agentigrid/docs/RAG_USAGE.md`.
 - CMake option `EXAGO_ENABLE_AGENTIGRID_RAG` (default off) installs the RAG dependencies with
-  AgentiGrid. The demo corpus and the RAG guide are always installed, and `agentigrid_rag_ingest`
+  AgentiGrid. The corpus and the RAG guide are always installed, and `agentigrid_rag_ingest`
   builds the vector store.
 - New analysis queries for the ExaGO agent loop: `radial_branches`, `reference_check`,
   `base_comparison`, `affected_group`, `marginal_cost`, `solver_verdict` and `load_power`, and

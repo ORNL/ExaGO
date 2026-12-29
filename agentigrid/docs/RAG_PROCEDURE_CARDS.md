@@ -1,6 +1,6 @@
 # Procedure cards (RAG corpus)
 
-`rag/corpus_procedures/procedure_cards.txt` contains 17 short notes on how to carry out power-system studies with ExaGO: loads with P and Q, feasibility verdicts, islands after an outage, limit checks, contingency selection and similar topics. They are meant for the AgentiGrid RAG corpus.
+`rag/corpus/cards/procedure_cards.txt` contains 17 short notes on how to carry out power-system studies with ExaGO: loads with P and Q, feasibility verdicts, islands after an outage, limit checks, contingency selection and similar topics. They are part of the bundled RAG corpus.
 
 Format:
 
@@ -11,13 +11,13 @@ Format:
 - With the paragraph chunking of `agentigrid.rag.ingest`, each card becomes exactly one chunk with its header.
 - The rules are generic: they name no test networks, bus numbers or goals.
 
-The cards are in their own folder, so the frozen corpus in `rag/corpus/` is not changed. They can be indexed separately:
+To index only the cards, for example to compare them with the full corpus:
 
 ```bash
-python -m agentigrid.rag.ingest rag/corpus_procedures --store rag/store_procedures
+python -m agentigrid.rag.ingest rag/corpus/cards --store rag/store_cards
 ```
 
-or copied into `rag/corpus/`, after which the corpus manifest has to be frozen again.
+After changing a card, freeze the corpus again (`rag/tools/corpus_guard.py rag/corpus --freeze`).
 
 | Card | Topic |
 |---|---|

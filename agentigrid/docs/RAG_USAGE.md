@@ -2,7 +2,7 @@
 
 ## What it is
 
-Retrieval-augmented generation (RAG) adds a short block of reference material to the LLM's prompt. The material comes from a frozen corpus that is indexed into a vector store: tool help, case metadata, methodology notes, and certified examples of correct AgentiGrid responses. The aim is fewer proposals that are executable but wrong for the goal. RAG is wired into the ExaGO agent loop; the GridKit loop does not use it yet.
+Retrieval-augmented generation (RAG) adds a short block of reference material to the LLM's prompt. The material comes from a frozen corpus that is indexed into a vector store: procedure cards, examples of valid AgentiGrid commands, and the OPFLOW documentation. The aim is fewer proposals that are executable but wrong for the goal. RAG is wired into the ExaGO agent loop; the GridKit loop does not use it yet.
 
 - **Off by default.** With RAG off, AgentiGrid behaves exactly as before and needs none of the extra dependencies.
 - **Generation stage only.** Retrieval changes what the LLM sees. It never reaches the deterministic validator (`engine/validation.py`), so verification stays reproducible.
@@ -41,14 +41,19 @@ Retrieved references are preceded by one caution line: they come from other netw
 
 **Store selection:** `AGENTIGRID_RAG_STORE` and `AGENTIGRID_RAG_COLLECTION` point at a different index, for example one built from another corpus.
 
-## The bundled corpus is a demo
+## The bundled corpus
 
-`rag/corpus/` (frozen hash `a0181a35…`, see `corpus_manifest.json`) is a small **demo and test corpus**. It was built from small networks (case9mod, case118, ACTIVSg500) and exists so a fresh checkout can check that retrieval works end to end. It is not an experiment corpus:
+`rag/corpus/` (frozen hash `249ea2fa…`, see `corpus_manifest.json`) has three parts:
 
-- its worked examples come from networks of 500 buses or fewer, so they say little about large networks;
-- any experiment that evaluates on case9mod, case118 or ACTIVSg500 would retrieve worked answers for its own test network (leakage).
+| Folder | Content |
+|---|---|
+| `cards/` | 17 procedure cards: how to carry out power-system studies (see [RAG_PROCEDURE_CARDS.md](RAG_PROCEDURE_CARDS.md)) |
+| `schema/` | Examples of valid AgentiGrid commands and queries, checked by AgentiGrid's own parser and validator |
+| `docs/` | The OPFLOW page of the ExaGO documentation, one block per section |
 
-For experiments, build and freeze a dedicated corpus (`rag/tools/corpus_guard.py --freeze`), ingest it into its own store, and set `AGENTIGRID_RAG_STORE` to that store. The journal records which corpus a run used (`rag_config.store_manifest.corpus_sha256`, see below), so runs on the demo store are easy to spot.
+The command examples were checked on case118 and use its bus and branch numbers. Keep this in mind when you evaluate on the IEEE 118-bus network.
+
+To use other material, build and freeze a corpus of your own (`rag/tools/corpus_guard.py --freeze`), ingest it into its own store, and set `AGENTIGRID_RAG_STORE` to that store. The journal records which corpus a run used (`rag_config.store_manifest.corpus_sha256`, see below).
 
 ## Code layout
 
@@ -68,7 +73,7 @@ For experiments, build and freeze a dedicated corpus (`rag/tools/corpus_guard.py
 
 1. Configure ExaGO with `-DEXAGO_ENABLE_AGENTIGRID=ON -DEXAGO_ENABLE_AGENTIGRID_RAG=ON` and install it. The second option adds `requirements-rag.txt` to AgentiGrid's private virtual environment.
 2. Start Ollama, run `ollama pull nomic-embed-text`, and set `OLLAMA_HOST` if it isn't on localhost.
-3. Build the index with `<prefix>/bin/agentigrid_rag_ingest`. Without arguments it indexes the installed demo corpus; pass a folder to index another corpus.
+3. Build the index with `<prefix>/bin/agentigrid_rag_ingest`. Without arguments it indexes the installed corpus; pass a folder to index another corpus.
 
 The index is written to `~/.local/state/exago/agentigrid/rag/store` (under `EXAGO_STATE_DIR` if that is set), and `agentigrid` and `agentigrid_launcher` read it from there. `agentigrid_rag_ingest` always replaces that index, even if `AGENTIGRID_RAG_STORE` is set; use `--store <folder>` to write somewhere else.
 

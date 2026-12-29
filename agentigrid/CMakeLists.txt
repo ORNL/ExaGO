@@ -15,7 +15,7 @@ install(
   PATTERN "logs" EXCLUDE
   PATTERN "*.in" EXCLUDE
 )
-install(DIRECTORY rag/corpus rag/corpus_procedures
+install(DIRECTORY rag/corpus
         DESTINATION "${EXAGO_INSTALL_DATADIR}/agentigrid/rag"
 )
 install(FILES requirements-rag.txt
