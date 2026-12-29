@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from agentigrid.rag.corrective import CorrectiveRetriever
 from agentigrid.rag.retriever import Retriever
 
@@ -32,6 +34,7 @@ def test_corrective_exposes_base_errors():
 
 
 def test_chunking_keeps_worked_examples_whole():
+    pytest.importorskip("requests")
     from agentigrid.rag.ingest import chunk
     example = "Goal: lower cost\nStep applied: x\nCorrect response (JSON): " + '{"a": 1}, ' * 180 + "\nResult: ok"
     assert 800 < len(example) < 3000
@@ -132,6 +135,7 @@ def test_describe_without_manifest_is_none(tmp_path):
 
 def test_embed_uses_a_short_connect_timeout(monkeypatch):
     """An unreachable server must fail fast (connect timeout), not after the read timeout."""
+    pytest.importorskip("requests")
     import agentigrid.rag.embed as emb
     seen = {}
 
@@ -146,6 +150,7 @@ def test_embed_uses_a_short_connect_timeout(monkeypatch):
 
 
 def test_ingest_stops_before_touching_the_store_when_the_embedder_is_down(tmp_path, monkeypatch):
+    pytest.importorskip("requests")
     import agentigrid.rag.ingest as ing
     import agentigrid.rag.embed as emb
 

@@ -156,7 +156,9 @@ The installation has the following layout:
 The default installation prefix is `/usr/local`. When Python is enabled via
 `EXAGO_ENABLE_PYTHON=ON`, the installation process will create private
 virtual environments for launchers. Note that AgentiGrid is not enabled
-by default, it may be enabled with `EXAGO_ENABLE_AGENTIGRID=ON`. Public
+by default, it may be enabled with `EXAGO_ENABLE_AGENTIGRID=ON`. Add
+`EXAGO_ENABLE_AGENTIGRID_RAG=ON` to also install its optional retrieval (RAG)
+dependencies. Public
 launcher scripts will use these virtual environments automatically. If
 dependency installation inside of virtual environments is not desired,
 this may be disabled with `EXAGO_INSTALL_PYTHON_DEPENDENCIES=OFF`.

@@ -64,7 +64,15 @@ For experiments, build and freeze a dedicated corpus (`rag/tools/corpus_guard.py
 - `rag/store/`: the built index. It's gitignored; build it locally.
 - `rag/tools/`: corpus builders and the audit tool (see `rag/tools/README.md`).
 
-## Setup
+## Setup when installed with ExaGO
+
+1. Configure ExaGO with `-DEXAGO_ENABLE_AGENTIGRID=ON -DEXAGO_ENABLE_AGENTIGRID_RAG=ON` and install it. The second option adds `requirements-rag.txt` to AgentiGrid's private virtual environment.
+2. Start Ollama, run `ollama pull nomic-embed-text`, and set `OLLAMA_HOST` if it isn't on localhost.
+3. Build the index with `<prefix>/bin/agentigrid_rag_ingest`. Without arguments it indexes the installed demo corpus; pass a folder to index another corpus.
+
+The index is written to `~/.local/state/exago/agentigrid/rag/store` (under `EXAGO_STATE_DIR` if that is set), and `agentigrid` and `agentigrid_launcher` read it from there. `agentigrid_rag_ingest` always replaces that index, even if `AGENTIGRID_RAG_STORE` is set; use `--store <folder>` to write somewhere else.
+
+## Setup from a source checkout
 
 All commands run from the AgentiGrid root (`agentigrid/`).
 

@@ -5,9 +5,13 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 from agentigrid.rag.corpus_hash import corpus_files, corpus_hash
 
 ROOT = Path(__file__).resolve().parents[2]
+if not (ROOT / "rag" / "tools").is_dir():
+    pytest.skip("corpus tools are not installed", allow_module_level=True)
 
 
 def _load(name, rel):

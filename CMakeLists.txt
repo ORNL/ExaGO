@@ -97,6 +97,9 @@ option(EXAGO_ENABLE_PYTHON "Enables Python bindings and tests" ON)
 option(EXAGO_ENABLE_AGENTIGRID
        "Enable the AgentiGrid LLM-driven simulation agent" OFF
 )
+option(EXAGO_ENABLE_AGENTIGRID_RAG
+       "Install the optional AgentiGrid retrieval (RAG) dependencies" OFF
+)
 
 # Enable OpenMP support. This should not be toggled directly by the user, which
 # is why it's marked as advanced.

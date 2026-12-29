@@ -15,7 +15,14 @@ install(
   PATTERN "logs" EXCLUDE
   PATTERN "*.in" EXCLUDE
 )
-install(FILES README.md agentigrid_architecture.md
+install(DIRECTORY rag/corpus rag/corpus_procedures
+        DESTINATION "${EXAGO_INSTALL_DATADIR}/agentigrid/rag"
+)
+install(FILES requirements-rag.txt
+        DESTINATION "${EXAGO_INSTALL_DATADIR}/agentigrid"
+)
+install(FILES README.md agentigrid_architecture.md docs/RAG_USAGE.md
+              docs/RAG_PROCEDURE_CARDS.md
         DESTINATION "${CMAKE_INSTALL_DOCDIR}/agentigrid"
 )
 install(FILES applications/gridkit/README.md
@@ -24,10 +31,16 @@ install(FILES applications/gridkit/README.md
 install(FILES data/gridkit/README.md
         DESTINATION "${EXAGO_INSTALL_DATADIR}/datafiles/gridkit"
 )
-exago_install_python_app(
-  agentigrid "${CMAKE_CURRENT_SOURCE_DIR}/requirements.txt"
-  "${CMAKE_CURRENT_SOURCE_DIR}/launcher/requirements.txt"
+set(agentigrid_requirements
+    "${CMAKE_CURRENT_SOURCE_DIR}/requirements.txt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/launcher/requirements.txt"
 )
+if(EXAGO_ENABLE_AGENTIGRID_RAG)
+  list(APPEND agentigrid_requirements
+       "${CMAKE_CURRENT_SOURCE_DIR}/requirements-rag.txt"
+  )
+endif()
+exago_install_python_app(agentigrid ${agentigrid_requirements})
 
 # ── CTest integration ──────────────────────────────────────────────────────
 
@@ -55,6 +68,7 @@ exago_configure_install("${EXAGO_PYTHON_APP_SOURCE}/configs/installed_config.yam
                        "${EXAGO_APP_DATA_DIR}/configs/default_config.yaml")
 exago_install_launcher("agentigrid.sh.in" "agentigrid")
 exago_install_launcher("agentigrid_launcher.sh.in" "agentigrid_launcher")
+exago_install_launcher("agentigrid_rag_ingest.sh.in" "agentigrid_rag_ingest")
 
 set(examples_dir "${EXAGO_APP_DIR}/data/exago/examples")
 file(MAKE_DIRECTORY "$ENV{DESTDIR}${examples_dir}")

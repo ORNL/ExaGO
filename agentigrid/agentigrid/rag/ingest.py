@@ -99,7 +99,8 @@ if __name__ == "__main__":
     import argparse
 
     ap = argparse.ArgumentParser(description="Build the RAG index from a corpus folder.")
-    ap.add_argument("corpus", nargs="?", default="rag/corpus")
+    ap.add_argument("corpus", nargs="?",
+                    default=os.environ.get("AGENTIGRID_RAG_CORPUS", "rag/corpus"))
     ap.add_argument("--store", default="rag/store")
     ap.add_argument("--collection", default="agentigrid_kb")
     a = ap.parse_args()

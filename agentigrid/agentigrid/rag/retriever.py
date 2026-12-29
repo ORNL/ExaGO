@@ -91,14 +91,17 @@ class Retriever:
         if self._store is None:
             raise RAGUnavailable(f"RAG is on but the vector store could not be opened ({where}): "
                                  f"{self.init_error or 'unknown error'}. Install requirements-rag.txt "
-                                 "and build the store with `python -m agentigrid.rag.ingest`.")
+                                 "and build the store with `python -m agentigrid.rag.ingest`. If "
+                                 "AgentiGrid was installed with ExaGO, configure it with "
+                                 "-DEXAGO_ENABLE_AGENTIGRID_RAG=ON and run `agentigrid_rag_ingest`.")
         try:
             n = self._store.count()
         except Exception as exc:
             raise RAGUnavailable(f"RAG is on but the vector store cannot be read ({where}): {exc}") from exc
         if n == 0:
             raise RAGUnavailable(f"RAG is on but the vector store is empty ({where}). "
-                                 "Build it with `python -m agentigrid.rag.ingest <corpus dir>` or "
+                                 "Build it with `python -m agentigrid.rag.ingest <corpus dir>` "
+                                 "(`agentigrid_rag_ingest` if installed with ExaGO) or "
                                  "point AGENTIGRID_RAG_STORE at a built store.")
         try:
             self._store.query("preflight", 1)

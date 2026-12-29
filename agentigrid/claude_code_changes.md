@@ -4,6 +4,14 @@ This document records significant changes made by Claude Code, grouped by the pr
 
 ---
 
+## Install RAG support with AgentiGrid (2026-12-29)
+
+- CMake installs the demo corpora, `requirements-rag.txt` and the RAG guides. `EXAGO_ENABLE_AGENTIGRID_RAG` (default off) also installs the RAG dependencies.
+- New command `agentigrid_rag_ingest` builds the store in the user's ExaGO state directory; the installed `agentigrid` and `agentigrid_launcher` read it from there.
+- RAG tests that need `requests` or the corpus tools are skipped when those are missing.
+
+---
+
 ## Optional retrieval grounding (RAG) (2026-11-26)
 
 Added the `agentigrid/rag/` package and wired it into the ExaGO agent loop. Off by default.

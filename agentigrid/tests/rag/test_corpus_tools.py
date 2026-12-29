@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+if not (ROOT / "rag" / "tools").is_dir():
+    pytest.skip("corpus tools are not installed", allow_module_level=True)
 CORPUS = ROOT / "rag" / "corpus"
 
 
